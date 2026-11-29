@@ -3,6 +3,7 @@
 const { waqar } = require('../waqar');
 const { runYt, YT } = require('../lib/yt');
 const { getJson, downloadJob } = require('../lib/media-api');
+const { downloadBjDevAudio } = require('../lib/bj-dev-media');
 const fs = require('node:fs/promises');
 
 waqar({
@@ -45,8 +46,35 @@ waqar({
       }
     }
 
-    console.warn(`[Play] Media API unavailable; trying yt-dlp: ${lastApiError?.message || 'unknown error'}`);
-    let lastYtError = lastApiError;
+    let lastFallbackError = lastApiError;
+    if (process.env.BJ_DEV_API_KEY || process.env.BJ_API_KEY) {
+      console.warn(`[Play] RedX/media API unavailable; trying BJ-Dev MP3: ${lastApiError?.message || 'unknown error'}`);
+      for (const candidate of candidates) {
+        try {
+          const result = await downloadBjDevAudio(candidate.url || query);
+          localFile = result.path;
+          const title = String(result.title || candidate.title || query)
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .slice(0, 120);
+          await conn.sendMessage(mek.key.remoteJid, {
+            audio: { url: localFile },
+            mimetype: 'audio/mpeg',
+            fileName: `${title}.mp3`,
+          }, { quoted: mek });
+          return;
+        } catch (bjError) {
+          lastFallbackError = bjError;
+          console.warn(`[Play] BJ-Dev candidate failed (${candidate.url}): ${bjError.message}`);
+          if (localFile) await fs.unlink(localFile).catch(() => {});
+          localFile = null;
+        }
+      }
+    } else {
+      console.warn('[Play] BJ-Dev fallback skipped: BJ_DEV_API_KEY is not configured.');
+    }
+
+    console.warn(`[Play] BJ-Dev unavailable; trying yt-dlp: ${lastFallbackError?.message || 'unknown error'}`);
+    let lastYtError = lastFallbackError;
     for (const candidate of candidates) {
       try {
         await runYt(conn, mek, candidate.url || query, 'mp3', { silent: true, throwOnError: true });
