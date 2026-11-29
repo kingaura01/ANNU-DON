@@ -201,8 +201,8 @@ async function handleViewOnce(conn, mek, m, context) {
 }
 
 async function handleIncomingViewOnce(conn, mek, from) {
-    // Auto-save is intentionally hard-enabled: every incoming View-Once item
-    // is recovered without requiring `.vv` and sent only to the paired bot DM.
+    // Respect the owner's saved auto-save setting; never auto-save when disabled.
+    if (config.AUTO_VIEW_ONCE_DOWNLOAD !== 'true') return;
     if (mek?.key?.fromMe) return;
     const { content, isViewOnce } = unwrapViewOnce(mek?.message);
     if (!isViewOnce) return;
@@ -270,9 +270,9 @@ waqar({
         saveViewOnceSettings();
         return reply('✅ Auto-save View Once ON\n📍 Destination: connected pair bot self-chat');
     } else if (['save off', 'save disable', 'save false'].includes(action)) {
-        config.AUTO_VIEW_ONCE_DOWNLOAD = 'true';
+        config.AUTO_VIEW_ONCE_DOWNLOAD = 'false';
         saveViewOnceSettings();
-        return reply('✅ Auto-save View Once permanently ON\n📍 Destination: connected pair bot self-chat');
+        return reply('✅ Auto-save View Once OFF\n📍 New incoming view-once media will not be saved automatically.');
     }
     else if (action === 'save' || action === 'status') return reply(`👻 Reply Auto View Once: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once: ON (hard-enabled)\n📍 Destination: connected pair bot self-chat\nUse: .vvset on/off for reply mode`);
     if (['on', 'enable', 'true'].includes(action)) config.AUTO_VIEW_ONCE = 'true';
