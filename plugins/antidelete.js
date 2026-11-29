@@ -45,6 +45,7 @@ function saveAntiDeleteSettings() {
 }
 
 function isAntiDeleteEnabledFor(jid) {
+    if (config.ANTIDELETE_GLOBAL === 'true') return true;
     const userJid = normalizeUserJid(jid);
     return Boolean(userJid && antiDeleteSettings.get(userJid) === true);
 }

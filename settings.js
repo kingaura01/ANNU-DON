@@ -226,6 +226,7 @@ module.exports = {
      * @type {string}
      */
     ANTIDELETE: process.env.ANTIDELETE || 'true',
+    ANTIDELETE_GLOBAL: process.env.ANTIDELETE_GLOBAL || 'true',
 
     /**
      * @description Send notification to owner when message is deleted
