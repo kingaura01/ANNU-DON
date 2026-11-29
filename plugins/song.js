@@ -19,7 +19,7 @@ waqar({
   let localFile;
   try {
     const candidates = /^https?:\/\//i.test(query)
-      ? [{ url: query }]
+      ? [{ url: YT.cleanUrl(query) }]
       : await YT.searchCandidates(query, 5);
     if (!candidates.length) throw new Error('No YouTube result found for that search.');
 
