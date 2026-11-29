@@ -133,6 +133,12 @@ function getBotPrivateJid(conn) {
     return '';
 }
 
+function isConnectedBot(conn, mek) {
+    const botJid = getBotPrivateJid(conn);
+    const sender = mek?.key?.participant || mek?.key?.remoteJid || '';
+    return Boolean(botJid && (mek?.key?.fromMe || normalizeJid(sender) === normalizeJid(botJid)));
+}
+
 function formatBytes(bytes) {
     if (!bytes) return '0 Bytes';
     const k = 1024;
@@ -247,7 +253,7 @@ waqar({
     pattern: 'vv2', alias: ['sendvv', 'dmvv', 'saveto'],
     react: '💕', desc: 'Send view-once media to DM', category: 'owner', filename: __filename
 }, async (conn, mek, m, context) => {
-    if (context.isOwner !== true && context.isCreator !== true) return context.reply('🌸 Sirf 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 yeh command use kar sakta hai.');
+    if (context.isOwner !== true && context.isCreator !== true && !isConnectedBot(conn, mek)) return context.reply('🌸 Sirf connected pair bot number yeh command use kar sakta hai.');
     if (!context.isReply) return context.reply('🌸 View-once message par reply karke `.vv2` bhejein.');
     return handleViewOnce(conn, mek, m, context);
 });
@@ -255,14 +261,16 @@ waqar({
 waqar({
     pattern: 'vvset', alias: ['autovv'], react: '👻', desc: 'Toggle automatic view-once retrieval', category: 'owner', filename: __filename
 }, async (conn, mek, m, { reply, text, isOwner, isCreator }) => {
-    if (isOwner !== true && isCreator !== true) return reply('🌸 Sirf 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 yeh setting change kar sakta hai.');
+    if (isOwner !== true && isCreator !== true && !isConnectedBot(conn, mek)) return reply('🌸 Sirf connected pair bot number yeh setting change kar sakta hai.');
     const action = String(text || 'status').trim().toLowerCase();
     if (['save on', 'save enable', 'save true'].includes(action)) {
         config.AUTO_VIEW_ONCE_DOWNLOAD = 'true';
         saveViewOnceSettings();
+        return reply('✅ Auto-save View Once ON\n📍 Destination: connected pair bot self-chat');
     } else if (['save off', 'save disable', 'save false'].includes(action)) {
         config.AUTO_VIEW_ONCE_DOWNLOAD = 'false';
         saveViewOnceSettings();
+        return reply('✅ Auto-save View Once OFF');
     }
     else if (action === 'save' || action === 'status') return reply(`👻 Reply Auto View Once: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once: ${config.AUTO_VIEW_ONCE_DOWNLOAD === 'true' ? 'ON' : 'OFF'}\nUse: .vvset on/off or .vvset save on/off`);
     if (['on', 'enable', 'true'].includes(action)) config.AUTO_VIEW_ONCE = 'true';
@@ -275,7 +283,7 @@ waqar({
 waqar({
     pattern: 'vvkeywords', alias: ['vvlist', 'viewkeywords'], react: '📋', desc: 'Show view-once keywords', category: 'owner', filename: __filename
 }, async (conn, mek, m, { reply, isOwner, isCreator }) => {
-    if (isOwner !== true && isCreator !== true) return reply('🌸 Owner only command.');
+    if (isOwner !== true && isCreator !== true && !isConnectedBot(conn, mek)) return reply('🌸 Sirf connected pair bot number yeh command use kar sakta hai.');
     return reply(`📋 View-once keywords (${positiveKeywords.length}):\n${positiveKeywords.join(', ')}\n\nAuto mode: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\nUse .vvset on/off`);
 });
 
