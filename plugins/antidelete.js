@@ -174,7 +174,7 @@ async function handleAntiDelete(conn, updates, store, botNumber) {
                 if (isDeleted) {
                     const protocolMsg = protocolMessage;
                     const deletedMsgId = protocolMsg.key?.id;
-                    const deletedMsgJid = protocolMsg.key?.remoteJid;
+                    const deletedMsgJid = protocolMsg.key?.remoteJid || update.key?.remoteJid;
                     
                     if (!deletedMsgId || !deletedMsgJid) continue;
                     
