@@ -1,10 +1,8 @@
 'use strict';
 
-const {
-  downloadContentFromMessage,
-  normalizeMessageContent,
-} = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, downloadMediaMessage, normalizeMessageContent } = require('@whiskeysockets/baileys');
 const { waqar } = require('../waqar');
+const { getBotPrivateJid } = require('./view-once');
 
 function unwrapMessage(input) {
   let current = input?.msg || input?.message || input;
@@ -44,6 +42,16 @@ async function streamToBuffer(stream) {
 }
 
 async function downloadMedia(mediaInfo, quoted) {
+  if (quoted?.message && quoted?.key) {
+    try {
+      const buffer = await downloadMediaMessage(quoted, 'buffer', {}, {
+        reuploadRequest: quoted.conn?.updateMediaMessage,
+      });
+      if (buffer?.length) return buffer;
+    } catch (error) {
+      console.error('[VV] Full quoted download error:', error.message);
+    }
+  }
   try {
     const buffer = await streamToBuffer(
       await downloadContentFromMessage(mediaInfo.media, mediaInfo.type)
@@ -82,30 +90,31 @@ waqar({
   }
 
   try {
-    const buffer = await downloadMedia(mediaInfo, context.quoted);
+    const buffer = await downloadMedia(mediaInfo, { ...context.quoted, conn });
     if (!buffer?.length) throw new Error('Downloaded media is empty.');
 
     const media = mediaInfo.media;
+    const target = getBotPrivateJid(conn) || from;
     if (mediaInfo.type === 'image') {
-      await conn.sendMessage(from, {
+      await conn.sendMessage(target, {
         image: buffer,
         caption: '✅ View-Once Image Downloaded',
         mimetype: media.mimetype || 'image/jpeg',
       }, { quoted: mek });
     } else if (mediaInfo.type === 'video') {
-      await conn.sendMessage(from, {
+      await conn.sendMessage(target, {
         video: buffer,
         caption: '✅ View-Once Video Downloaded',
         mimetype: media.mimetype || 'video/mp4',
       }, { quoted: mek });
     } else if (mediaInfo.type === 'audio') {
-      await conn.sendMessage(from, {
+      await conn.sendMessage(target, {
         audio: buffer,
         mimetype: media.mimetype || 'audio/mp4',
         ptt: Boolean(media.ptt),
       }, { quoted: mek });
     } else {
-      await conn.sendMessage(from, {
+      await conn.sendMessage(target, {
         document: buffer,
         fileName: media.fileName || 'view-once-file',
         mimetype: media.mimetype || 'application/octet-stream',

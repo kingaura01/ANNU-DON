@@ -1,7 +1,6 @@
 'use strict';
 
 const { waqar } = require('../waqar');
-const { postJson } = require('../lib/media-api');
 
 function box(title, rows) {
   const body = rows.map(([emoji, label, value]) => `│  ✿ ${emoji} ${label}: ${value || ''}`).join('\n');
@@ -22,7 +21,7 @@ waqar({
   category: 'channel',
   react: '🌸',
   filename: __filename,
-}, async (_conn, _mek, _m, { text, isOwner, isCreator, reply }) => {
+}, async (conn, _mek, _m, { text, isOwner, isCreator, reply }) => {
   if (!isOwner && !isCreator) return reply('Only the bot owner can use this command.');
   const input = String(text || '').trim();
   const match = input.match(/https?:\/\/whatsapp\.com\/channel\/[^\s]+/i);
@@ -31,8 +30,11 @@ waqar({
   const emoji = input.slice(input.indexOf(match[0]) + match[0].length).trim().split(/\s+/)[0] || '❤️';
 
   try {
-    const result = await postJson('/api/v1/chreact/single', { url, count: 1, emojis: emoji });
-    return reply(`✅ Reaction request completed.\nPost: ${url}\nEmoji: ${emoji}\n${result.message || result.statusMessage || ''}`.trim());
+    const [, inviteCode, postId] = url.match(/whatsapp\.com\/channel\/([^/]+)\/([^/?#]+)/i) || [];
+    const metadata = await conn.newsletterMetadata('invite', inviteCode);
+    if (!metadata?.id) return reply('Channel not found.');
+    await conn.newsletterReactMessage(metadata.id, postId, emoji);
+    return reply(`✅ Reaction sent.\nPost: ${url}\nEmoji: ${emoji}`);
   } catch (error) {
     console.error('[Channel react] Error:', error.stack || error.message);
     return reply(`Channel reaction failed: ${error.message}`);

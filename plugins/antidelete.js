@@ -6,16 +6,48 @@
 
 const config = require('../settings');
 const { waqar } = require('../waqar');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, jidNormalizedUser } = require('@whiskeysockets/baileys');
 const fs = require('fs-extra');
 const path = require('path');
 
 // ════════════════════════════════════════════════════════════
 // 📁 ANTI-DELETE - Storage
 // ════════════════════════════════════════════════════════════
-let antiDeleteEnabled = config.ANTIDELETE === 'true' || config.ANTIDELETE_FORWARD === 'true' || config.FORWARD_DELETED === 'true';
+const ANTI_DELETE_SETTINGS_FILE = path.join(__dirname, '../data/antidelete-settings.json');
+let antiDeleteSettings = new Map();
+try {
+    if (fs.existsSync(ANTI_DELETE_SETTINGS_FILE)) {
+        const saved = fs.readJsonSync(ANTI_DELETE_SETTINGS_FILE);
+        for (const [jid, enabled] of Object.entries(saved || {})) antiDeleteSettings.set(jid, enabled === true);
+    }
+} catch (error) {
+    console.warn(`[AntiDelete] Settings load skipped: ${error.message}`);
+}
+let antiDeleteEnabled = false;
 const deletedMessages = new Map(); // Store deleted messages
 const DELETED_LOG_FILE = path.join(__dirname, '../data/deleted_messages.json');
+
+function normalizeUserJid(jid) {
+    const raw = String(jid || '').trim();
+    if (!raw || raw.endsWith('@g.us')) return '';
+    if (raw.includes('@')) return jidNormalizedUser(raw);
+    const number = raw.split(':')[0].replace(/[^0-9]/g, '');
+    return number ? `${number}@s.whatsapp.net` : '';
+}
+
+function saveAntiDeleteSettings() {
+    try {
+        fs.ensureDirSync(path.dirname(ANTI_DELETE_SETTINGS_FILE));
+        fs.writeJsonSync(ANTI_DELETE_SETTINGS_FILE, Object.fromEntries(antiDeleteSettings), { spaces: 2 });
+    } catch (error) {
+        console.warn(`[AntiDelete] Settings save skipped: ${error.message}`);
+    }
+}
+
+function isAntiDeleteEnabledFor(jid) {
+    const userJid = normalizeUserJid(jid);
+    return Boolean(userJid && antiDeleteSettings.get(userJid) === true);
+}
 
 async function forwardDeletedMedia(conn, ownerJid, deletedMsg) {
     let content = deletedMsg?.message;
@@ -120,12 +152,11 @@ ${body}
 }
 
 // ============================================
-// 🛡️ ANTI-DELETE DETECTOR - FIXED
+// 🛡️ ANTI-DELETE DETECTOR - PRIVATE CHAT ONLY
 // ============================================
 
 async function handleAntiDelete(conn, updates, store, botNumber) {
     try {
-        if (!antiDeleteEnabled) return;
         const updateList = Array.isArray(updates) ? updates : (updates?.messages || []);
         if (!updateList.length) return;
 
@@ -225,6 +256,7 @@ async function handleAntiDelete(conn, updates, store, botNumber) {
                     }
                     
                     const sender = deletedMsg.key.participant || deletedMsg.key.remoteJid;
+                    if (!isAntiDeleteEnabledFor(sender)) continue;
                     const senderName = sender ? sender.split('@')[0] : 'Unknown';
                     const groupJid = deletedMsg.key.remoteJid;
                     const groupName = groupJid ? groupJid.split('@')[0] : 'Unknown';
@@ -253,40 +285,23 @@ async function handleAntiDelete(conn, updates, store, botNumber) {
                     // Save to file
                     await saveDeletedToFile();
                     
-                    // 🔥 FIXED: Send notification to group
-                    if (config.ANTIDELETE_NOTIFY === 'true') {
-                        try {
-                            const notifMsg = `
-╭────────────────────◇
-│ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍
-│  ✿━━━━━━━━━━━━━━━✿
-│  ✿ 👤 Sender: ${senderName}
-│  ✿ 📝 Content: ${content.substring(0, 100)}${content.length > 100 ? '...' : ''}
-│  ✿ 📁 Type: ${msgType}${mediaType ? ` (${mediaType})` : ''}
-│  ✿ 👥 Group: ${isGroup ? groupName : 'Private Chat'}
-│  ✿ 🕐 Time: ${new Date().toLocaleString()}
-│  ✿ ━━━━━━━━━━━━━━━✿
-│🦋⃟ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 🦋⃟‌💙
-╰────────────────────○`;
-                            
-                            await conn.sendMessage(groupJid, { text: notifMsg });
-                            console.log(`[AntiDelete] ✅ Notification sent to ${groupJid}`);
-                        } catch (e) {
-                            console.error('[AntiDelete] Group notification error:', e.message);
+                    // Send recovery only to the connected bot account's private chat.
+                    // Do not send deleted content to the group or configured owner.
+                    const candidates = [conn?.user?.id, conn?.authState?.creds?.me?.id, botNumber];
+                    let botPrivateJid = '';
+                    for (const candidate of candidates) {
+                        const raw = String(candidate || '').trim();
+                        if (!raw) continue;
+                        if (raw.includes('@')) {
+                            const jid = jidNormalizedUser(raw);
+                            if (jid?.endsWith('@s.whatsapp.net')) { botPrivateJid = jid; break; }
                         }
+                        const number = raw.split(':')[0].replace(/[^0-9]/g, '');
+                        if (number) { botPrivateJid = `${number}@s.whatsapp.net`; break; }
                     }
-                    
-                    // 🔥 FIXED: Send to owner
-                    if (config.ANTIDELETE_FORWARD === 'true' || config.FORWARD_DELETED === 'true') {
+                    if (botPrivateJid) {
                         try {
-                            const ownerNumber = Array.isArray(config.OWNER_NUMBER)
-                                ? config.OWNER_NUMBER[0]
-                                : config.OWNER_NUMBER;
-                            const normalizedOwner = String(ownerNumber || '').replace(/[^0-9]/g, '');
-                            const ownerJid = normalizedOwner ? `${normalizedOwner}@s.whatsapp.net` : null;
-                            
-                            if (ownerJid) {
-                                const ownerMsg = `╭────────────────────◇
+                            const privateMsg = `╭────────────────────◇
 │ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍
 │  ✿━━━━━━━━━━━━━━━✿
 │  ✿ 👤 Sender: ${senderName}
@@ -299,18 +314,17 @@ async function handleAntiDelete(conn, updates, store, botNumber) {
 │🦋⃟ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 🦋⃟‌💙
 ╰────────────────────○`;
                                 
-                                await conn.sendMessage(ownerJid, { text: ownerMsg });
-                                const mediaForwarded = await forwardDeletedMedia(conn, ownerJid, deletedMsg);
+                                await conn.sendMessage(botPrivateJid, { text: privateMsg });
+                                const mediaForwarded = await forwardDeletedMedia(conn, botPrivateJid, deletedMsg);
                                 // Text and unsupported types still use Baileys' original forward.
                                 if (!mediaForwarded && typeof conn.copyNForward === 'function') {
-                                    try { await conn.copyNForward(ownerJid, deletedMsg, true); } catch (copyError) {
+                                    try { await conn.copyNForward(botPrivateJid, deletedMsg, true); } catch (copyError) {
                                         console.log(`[AntiDelete] Original copy skipped: ${copyError.message}`);
                                     }
                                 }
-                                console.log(`[AntiDelete] ✅ Forwarded to owner`);
-                            }
+                                console.log(`[AntiDelete] ✅ Recovery sent privately to bot account`);
                         } catch (e) {
-                            console.error('[AntiDelete] Forward error:', e.message);
+                            console.error('[AntiDelete] Private delivery error:', e.message);
                         }
                     }
                 }
@@ -354,42 +368,42 @@ waqar({
     category: "security",
     filename: __filename
 },
-async (conn, mek, m, { from, reply, text, isOwner, isCreator }) => {
+async (conn, mek, m, { from, reply, text }) => {
     try {
-        // 👑 Only Queen/Owner can use
-        if (!isOwner && !isCreator) {
-            return reply(`🌸 Only my 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 can use this! 👑💖`);
-        }
-        
         const action = (text || '').toLowerCase().trim();
+        const userJid = normalizeUserJid(mek?.key?.participant || mek?.key?.remoteJid || from);
+        if (!userJid) return reply('❌ User chat could not be identified. Please try again in a private chat.');
+        const userEnabled = isAntiDeleteEnabledFor(userJid);
         
         // 📊 STATUS CHECK
         if (!action || action === 'status') {
-            const statusEmoji = antiDeleteEnabled ? '🟢' : '🔴';
-            const statusText = antiDeleteEnabled ? '✅ ENABLED' : '❌ DISABLED';
+            const statusEmoji = userEnabled ? '🟢' : '🔴';
+            const statusText = userEnabled ? '✅ ENABLED' : '❌ DISABLED';
             
             return reply(girlBox('𝗔𝗡𝗧𝗜-𝗗𝗘𝗟𝗘𝗧𝗘 𝗦𝗧𝗔𝗧𝗨𝗦', [
                 [statusEmoji, 'Status', statusText],
-                ['🛡️', 'Protection', antiDeleteEnabled ? 'Active' : 'Inactive'],
+                ['🛡️', 'Protection', userEnabled ? 'Active' : 'Inactive'],
                 ['💾', 'Deleted Msgs', `${deletedMessages.size} saved`],
-                ['👑', 'Managed by', 'Queen']
+                ['👤', 'Your account', userJid.split('@')[0]]
             ]));
         }
         
         // ✅ ENABLE
         if (action === 'on' || action === 'enable' || action === 'true') {
-            antiDeleteEnabled = true;
+            antiDeleteSettings.set(userJid, true);
+            saveAntiDeleteSettings();
             return reply(girlBox('𝗔𝗡𝗧𝗜-𝗗𝗘𝗟𝗘𝗧𝗘 𝗘𝗡𝗔𝗕𝗟𝗘𝗗', [
                 ['✅', 'Status', 'Protection Activated'],
                 ['🛡️', 'Action', 'Deleted messages will be saved'],
-                ['💾', 'Delivery', 'Sent to owner DM'],
+                    ['💾', 'Delivery', 'Sent to connected bot account DM'],
                 ['👑', 'By', '𝐀𝐍𝐍𝐔 𝐃𝐎𝐍']
             ]));
         } 
         
         // ❌ DISABLE
         if (action === 'off' || action === 'disable' || action === 'false') {
-            antiDeleteEnabled = false;
+            antiDeleteSettings.set(userJid, false);
+            saveAntiDeleteSettings();
             return reply(girlBox('𝗔𝗡𝗧𝗜-𝗗𝗘𝗟𝗘𝗧𝗘 𝗗𝗜𝗦𝗔𝗕𝗟𝗘𝗗', [
                 ['❌', 'Status', 'Protection Deactivated'],
                 ['🛡️', 'Action', 'Deleted messages will NOT be saved'],

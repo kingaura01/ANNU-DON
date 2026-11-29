@@ -11,7 +11,7 @@ async function sendVideo(conn, mek, query, asDocument) {
     const jid = mek.key.remoteJid;
     const status = await conn.sendMessage(jid, { text: `Searching for video: ${query}` }, { quoted: mek });
     try {
-      const result = await getJson('/api/v1/video', { query });
+      const result = await getJson('/api/video', { query });
       localFile = await downloadJob(result.job_id, 'mp4');
       const title = String(result.title || 'YouTube video').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
       const media = asDocument

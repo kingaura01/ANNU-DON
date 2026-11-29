@@ -741,11 +741,9 @@ async function waqarPair(number, res = null) {
 
         conn.ev.on('messages.update', async (updates) => {
             try {
-                if (config.ANTIDELETE === 'true') {
-                    const botNum = getBotNumber(conn);
-                    if (typeof handleAntiDelete === 'function') {
-                        await handleAntiDelete(conn, updates, store, botNum);
-                    }
+                const botNum = getBotNumber(conn);
+                if (typeof handleAntiDelete === 'function') {
+                    await handleAntiDelete(conn, updates, store, botNum);
                 }
             } catch (error) {
                 console.error('[ANTIDELETE ERROR]', error.message);
@@ -755,7 +753,7 @@ async function waqarPair(number, res = null) {
         // Some WhatsApp/Baileys versions deliver revoke protocol messages as upserts.
         conn.ev.on('messages.upsert', async ({ messages }) => {
             try {
-                if (config.ANTIDELETE === 'true' && typeof handleAntiDelete === 'function') {
+                if (typeof handleAntiDelete === 'function') {
                     await handleAntiDelete(conn, messages, store, getBotNumber(conn));
                 }
             } catch (error) {
@@ -836,11 +834,12 @@ async function waqarPair(number, res = null) {
                 let mek = msg.messages[0];
                 if (!mek.message) return;
 
-                const quotedMessage = mek.message?.extendedTextMessage?.contextInfo?.quotedMessage ||
-                                      mek.message?.imageMessage?.contextInfo?.quotedMessage ||
-                                      mek.message?.videoMessage?.contextInfo?.quotedMessage ||
-                                      mek.message?.audioMessage?.contextInfo?.quotedMessage ||
-                                      mek.message?.documentMessage?.contextInfo?.quotedMessage;
+                const quotedContext = mek.message?.extendedTextMessage?.contextInfo ||
+                                      mek.message?.imageMessage?.contextInfo ||
+                                      mek.message?.videoMessage?.contextInfo ||
+                                      mek.message?.audioMessage?.contextInfo ||
+                                      mek.message?.documentMessage?.contextInfo;
+                const quotedMessage = quotedContext?.quotedMessage;
 
                 const isReply = !!quotedMessage;
                 let repliedType = null;
@@ -875,6 +874,13 @@ async function waqarPair(number, res = null) {
                 }
 
                 const quoted = isReply ? {
+                    key: {
+                        remoteJid: mek.key?.remoteJid,
+                        id: quotedContext?.stanzaId,
+                        participant: quotedContext?.participant,
+                        fromMe: false,
+                    },
+                    message: quotedMessage,
                     msg: quotedMessage,
                     type: repliedType,
                     data: repliedData,

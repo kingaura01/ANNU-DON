@@ -35,7 +35,7 @@ waqar({
     let localFile;
     try {
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        const result = await getJson('/api/v1/video', { query: url });
+        const result = await getJson('/api/video', { query: url });
         localFile = await downloadJob(result.job_id, 'mp4');
         const title = String(result.title || 'Facebook video')
             .replace(/[\\/:*?"<>|]/g, '_')
@@ -591,6 +591,7 @@ waqar({
     react: "🌸",
     filename: __filename
 }, async (conn, mek, m, { from, args, reply }) => {
+    let localFile;
     try {
         if (args.length < 1) {
             return reply('🌸 Please provide the Pinterest URL to download from. 💕');
@@ -600,29 +601,17 @@ waqar({
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
 
-        const response = await axios.get(`https://api.siputzx.my.id/api/s/pinterest?query=${encodeURIComponent(pinterestUrl)}`);
-
-        if (!response.data.success) {
-            return reply('🌸 Failed to fetch data from Pinterest. 💕');
-        }
-
-        const media = response.data.result.media;
-        const title = response.data.result.title || 'No title available';
-
-        const videoUrl = media.find(item => item.type.includes('720p'))?.download_url || media[0]?.download_url;
-
-        const desc = `🌸 *Pinterest Downloader*\n\n📝 *Title*: ${title}\n📸 *Type*: ${media[0]?.type || 'N/A'}\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`;
-
-        if (videoUrl) {
-            await conn.sendMessage(from, { video: { url: videoUrl }, caption: desc }, { quoted: fakevCard });
-        } else {
-            const imageUrl = media.find(item => item.type === 'Thumbnail')?.download_url;
-            if (imageUrl) {
-                await conn.sendMessage(from, { image: { url: imageUrl }, caption: desc }, { quoted: fakevCard });
-            } else {
-                return reply('🌸 No media found to download. 💕');
-            }
-        }
+        const result = await getJson('/api/video', { query: pinterestUrl });
+        localFile = await downloadJob(result.job_id, 'mp4');
+        const title = String(result.title || 'Pinterest video')
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .slice(0, 120);
+        await conn.sendMessage(from, {
+            video: { url: localFile },
+            mimetype: 'video/mp4',
+            fileName: `${title}.mp4`,
+            caption: `🌸 *Pinterest Downloader*\n\n📝 *Title:* ${title}`
+        }, { quoted: fakevCard });
 
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
@@ -630,6 +619,8 @@ waqar({
         console.error("🌸 Pinterest Error:", e);
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
         reply(`🌸 Error: ${e.message} 💕`);
+    } finally {
+        if (localFile) await fs.unlink(localFile).catch(() => {});
     }
 });
 

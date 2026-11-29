@@ -26,7 +26,7 @@ waqar({
     let lastApiError;
     for (const candidate of candidates) {
       try {
-        const result = await getJson('/api/v1/play', { query: candidate.url });
+        const result = await getJson('/api/play', { query: candidate.url });
         localFile = await downloadJob(result.job_id, 'mp3');
         const title = String(result.title || candidate.title || query)
           .replace(/[\\/:*?"<>|]/g, '_')
@@ -59,8 +59,8 @@ waqar({
     throw lastYtError || new Error('All YouTube download candidates failed.');
   } catch (error) {
     console.error('[Play] Error:', error.stack || error.message);
-    const message = /sign in to confirm your age|age-restricted|confirm your age/i.test(error.message)
-      ? 'This YouTube video is age-restricted. Try another result or configure YT_DLP_COOKIES_FILE for restricted videos.'
+    const message = /sign in to confirm you.?re not a bot|sign in to confirm your age|age-restricted|confirm your age/i.test(error.message)
+      ? 'YouTube is temporarily blocking this server. Try another song, or configure YT_DLP_COOKIES_FILE on the bot server.'
       : `Audio download failed: ${error.message}`;
     await reply(message);
   } finally {
