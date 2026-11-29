@@ -94,7 +94,10 @@ waqar({
     if (!buffer?.length) throw new Error('Downloaded media is empty.');
 
     const media = mediaInfo.media;
-    const target = getBotPrivateJid(conn) || from;
+    const target = getBotPrivateJid(conn);
+    if (!target) {
+      return reply('❌ Connected bot self-chat is not available yet. Please retry after the bot reconnects.');
+    }
     if (mediaInfo.type === 'image') {
       await conn.sendMessage(target, {
         image: buffer,
