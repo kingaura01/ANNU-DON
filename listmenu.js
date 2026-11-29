@@ -57,6 +57,13 @@ async (conn, mek, m, { from, reply, pushname }) => {
                 {
                     name: "quick_reply",
                     buttonParamsJson: JSON.stringify({
+                        display_text: "🧩 API TOOLS",
+                        id: ".api-menu"
+                    })
+                },
+                {
+                    name: "quick_reply",
+                    buttonParamsJson: JSON.stringify({
                         display_text: "👑 FUN & GAMES",
                         id: ".fun-menu"
                     })
@@ -98,6 +105,7 @@ async (conn, mek, m, { from, reply, pushname }) => {
 │  ✿━━━━━━━━━━━━━━━✿
 │  ✿ 📥 .download-menu - Download cmds
 │  ✿ 🎀 .media-menu - Media tools
+│  ✿ 🧩 .api-menu - Public API tools
 │  ✿ 👑 .fun-menu - Fun & games
 │  ✿ 🛡️ .group-menu - Group tools
 │  ✿ ⚙️ .utility-menu - Utility cmds
