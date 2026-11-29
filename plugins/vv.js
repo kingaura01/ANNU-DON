@@ -103,26 +103,26 @@ waqar({
         image: buffer,
         caption: '✅ View-Once Image Downloaded',
         mimetype: media.mimetype || 'image/jpeg',
-      }, { quoted: mek });
+      });
     } else if (mediaInfo.type === 'video') {
       await conn.sendMessage(target, {
         video: buffer,
         caption: '✅ View-Once Video Downloaded',
         mimetype: media.mimetype || 'video/mp4',
-      }, { quoted: mek });
+      });
     } else if (mediaInfo.type === 'audio') {
       await conn.sendMessage(target, {
         audio: buffer,
         mimetype: media.mimetype || 'audio/mp4',
         ptt: Boolean(media.ptt),
-      }, { quoted: mek });
+      });
     } else {
       await conn.sendMessage(target, {
         document: buffer,
         fileName: media.fileName || 'view-once-file',
         mimetype: media.mimetype || 'application/octet-stream',
         caption: '✅ View-Once Document Downloaded',
-      }, { quoted: mek });
+      });
     }
   } catch (error) {
     console.error('[VV] View-once download error:', error.stack || error.message);
