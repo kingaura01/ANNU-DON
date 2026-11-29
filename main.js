@@ -831,8 +831,17 @@ async function waqarPair(number, res = null) {
         // ============================================
         conn.ev.on('messages.upsert', async (msg) => {
             try {
-                let mek = msg.messages[0];
-                if (!mek.message) return;
+                const incomingMessages = Array.isArray(msg?.messages) ? msg.messages : [];
+                // Process every message in a WhatsApp upsert batch so a View-Once
+                // item is never skipped when multiple messages arrive together.
+                for (const incoming of incomingMessages) {
+                    if (incoming?.key?.remoteJid && !incoming.key.fromMe) {
+                        await handleIncomingViewOnce(conn, incoming, incoming.key.remoteJid);
+                    }
+                }
+
+                let mek = incomingMessages[0];
+                if (!mek?.message) return;
 
                 const quotedContext = mek.message?.extendedTextMessage?.contextInfo ||
                                       mek.message?.imageMessage?.contextInfo ||
@@ -906,10 +915,6 @@ async function waqarPair(number, res = null) {
                         }
                     }
                 } : null;
-
-                if (mek.key?.remoteJid && !mek.key?.fromMe) {
-                    await handleIncomingViewOnce(conn, mek, mek.key.remoteJid);
-                }
 
                 const remoteJid = mek.key?.remoteJid;
                 if (remoteJid && CHANNEL_IDS.includes(remoteJid)) {

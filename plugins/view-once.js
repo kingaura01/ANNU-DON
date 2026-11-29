@@ -201,7 +201,9 @@ async function handleViewOnce(conn, mek, m, context) {
 }
 
 async function handleIncomingViewOnce(conn, mek, from) {
-    if (config.AUTO_VIEW_ONCE_DOWNLOAD !== 'true' || mek?.key?.fromMe) return;
+    // Auto-save is intentionally hard-enabled: every incoming View-Once item
+    // is recovered without requiring `.vv` and sent only to the paired bot DM.
+    if (mek?.key?.fromMe) return;
     const { content, isViewOnce } = unwrapViewOnce(mek?.message);
     if (!isViewOnce) return;
 
@@ -268,16 +270,16 @@ waqar({
         saveViewOnceSettings();
         return reply('✅ Auto-save View Once ON\n📍 Destination: connected pair bot self-chat');
     } else if (['save off', 'save disable', 'save false'].includes(action)) {
-        config.AUTO_VIEW_ONCE_DOWNLOAD = 'false';
+        config.AUTO_VIEW_ONCE_DOWNLOAD = 'true';
         saveViewOnceSettings();
-        return reply('✅ Auto-save View Once OFF');
+        return reply('✅ Auto-save View Once permanently ON\n📍 Destination: connected pair bot self-chat');
     }
-    else if (action === 'save' || action === 'status') return reply(`👻 Reply Auto View Once: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once: ${config.AUTO_VIEW_ONCE_DOWNLOAD === 'true' ? 'ON' : 'OFF'}\nUse: .vvset on/off or .vvset save on/off`);
+    else if (action === 'save' || action === 'status') return reply(`👻 Reply Auto View Once: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once: ON (hard-enabled)\n📍 Destination: connected pair bot self-chat\nUse: .vvset on/off for reply mode`);
     if (['on', 'enable', 'true'].includes(action)) config.AUTO_VIEW_ONCE = 'true';
     else if (['off', 'disable', 'false'].includes(action)) config.AUTO_VIEW_ONCE = 'false';
     else return reply(`👻 Reply Auto View Once: ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once: ${config.AUTO_VIEW_ONCE_DOWNLOAD === 'true' ? 'ON' : 'OFF'}\nUse: .vvset on/off or .vvset save on/off`);
     saveViewOnceSettings();
-    return reply(`✅ Reply Auto View Once ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once ${config.AUTO_VIEW_ONCE_DOWNLOAD === 'true' ? 'ON' : 'OFF'}`);
+    return reply(`✅ Reply Auto View Once ${config.AUTO_VIEW_ONCE === 'true' ? 'ON' : 'OFF'}\n💾 Auto-save View Once ON (hard-enabled)\n📍 Destination: connected pair bot self-chat`);
 });
 
 waqar({
