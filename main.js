@@ -65,7 +65,6 @@ const { followChannels } = require('./lib/system');
 
 // ========== ANTI-DELETE ==========
 const { handleAntiDelete } = require('./plugins/antidelete');
-const { handleIncomingViewOnce } = require('./plugins/view-once');
 
 const express = require('express');
 const fs = require('fs-extra');
@@ -834,14 +833,6 @@ async function waqarPair(number, res = null) {
         conn.ev.on('messages.upsert', async (msg) => {
             try {
                 const incomingMessages = Array.isArray(msg?.messages) ? msg.messages : [];
-                // Process every message in a WhatsApp upsert batch so a View-Once
-                // item is never skipped when multiple messages arrive together.
-                for (const incoming of incomingMessages) {
-                    if (incoming?.key?.remoteJid && !incoming.key.fromMe) {
-                        await handleIncomingViewOnce(conn, incoming, incoming.key.remoteJid);
-                    }
-                }
-
                 let mek = incomingMessages[0];
                 if (!mek?.message) return;
 
