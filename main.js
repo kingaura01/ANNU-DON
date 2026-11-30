@@ -206,6 +206,8 @@ const userCache = new SmartCache(200, 300000);
 // ========== ACTIVE SESSIONS ==========
 const activeSockets = new Map();
 const socketCreationTime = new Map();
+const intentionalDisconnects = new Set();
+const reconnectAttemptsByNumber = new Map();
 const processedMessages = new Set();
 
 // ============================================
@@ -1292,23 +1294,37 @@ async function setupCallHandlers(socket, number) {
 
 // ========== AUTO RESTART ==========
 function setupAutoRestart(socket, number) {
-    let restartAttempts = 0;
     const maxRestartAttempts = 3;
 
     socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
         if (connection === 'close') {
-            const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
-            const errorMessage = lastDisconnect && lastDisconnect.error && lastDisconnect.error.message;
+            const sn = number.replace(/[^0-9]/g, '');
+            const statusCode = lastDisconnect?.error?.output?.statusCode || lastDisconnect?.error?.statusCode;
+            const errorMessage = lastDisconnect?.error?.message || '';
             waqarLog(`Connection closed for ${number}: ${statusCode} - ${errorMessage}`, 'warning');
 
-            if (statusCode === 401 || (errorMessage && errorMessage.includes('401'))) {
-                waqarLog(`Manual unlink detected for ${number}, cleaning up...`, 'warning');
-                const sanitizedNumber = number.replace(/[^0-9]/g, '');
-                activeSockets.delete(sanitizedNumber);
-                socketCreationTime.delete(sanitizedNumber);
-                sessionStatus.delete(sanitizedNumber);
-                await deleteSessionFromGitHub(sanitizedNumber);
+            // Do not let an old socket tear down a newer one or undo a user-requested disconnect.
+            if (intentionalDisconnects.has(sn)) {
+                if (activeSockets.get(sn) === socket) activeSockets.delete(sn);
+                socketCreationTime.delete(sn);
+                reconnectAttemptsByNumber.delete(sn);
+                sessionStatus.set(sn, { status: 'disconnected', lastActive: Date.now() });
+                socket.ev.removeAllListeners();
+                return;
+            }
+            if (activeSockets.get(sn) !== socket) return;
+
+            activeSockets.delete(sn);
+            socketCreationTime.delete(sn);
+
+            const isLoggedOut = statusCode === 401 || statusCode === DisconnectReason.loggedOut || errorMessage.includes('401');
+            if (isLoggedOut) {
+                waqarLog(`WhatsApp session logged out for ${number}; clearing invalid credentials.`, 'warning');
+                reconnectAttemptsByNumber.delete(sn);
+                sessionStatus.set(sn, { status: 'logged_out', lastActive: Date.now() });
+                await fs.remove(path.join(__dirname, 'session', `session_${sn}`)).catch(() => {});
+                await deleteSessionFromGitHub(sn);
                 socket.ev.removeAllListeners();
                 return;
             }
@@ -1317,10 +1333,7 @@ function setupAutoRestart(socket, number) {
             // Reconnect IMMEDIATELY with the saved creds or the link fails.
             if (statusCode === DisconnectReason.restartRequired) {
                 waqarLog(`Restart required for ${number} - reconnecting now...`, 'info');
-                const sn = number.replace(/[^0-9]/g, '');
-                activeSockets.delete(sn);
-                socketCreationTime.delete(sn);
-                sessionStatus.delete(sn);
+                sessionStatus.set(sn, { status: 'reconnecting', lastActive: Date.now() });
                 global[`waqar_lock_${sn}`] = false;
                 socket.ev.removeAllListeners();
                 await delay(1000);
@@ -1331,27 +1344,40 @@ function setupAutoRestart(socket, number) {
                 return;
             }
 
-            const isNormalError = statusCode === 408 || (errorMessage && errorMessage.includes('QR refs attempts ended'));
-            if (isNormalError) { waqarLog(`Normal closure for ${number}, no restart needed.`, 'info'); return; }
-
-            if (restartAttempts < maxRestartAttempts) {
-                restartAttempts++;
-                waqarLog(`Reconnecting ${number} (${restartAttempts}/${maxRestartAttempts}) in 10s...`, 'warning');
-                const sanitizedNumber = number.replace(/[^0-9]/g, '');
-                activeSockets.delete(sanitizedNumber);
-                socketCreationTime.delete(sanitizedNumber);
-                sessionStatus.delete(sanitizedNumber);
+            const hasRegisteredSession = socket.authState?.creds?.registered === true || Boolean(socket.user?.id);
+            const isPairingExpired = statusCode === 408 || errorMessage.includes('QR refs attempts ended');
+            if (!hasRegisteredSession) {
+                sessionStatus.set(sn, {
+                    status: isPairingExpired ? 'pairing_expired' : 'disconnected',
+                    lastActive: Date.now()
+                });
+                waqarLog(`No linked session to reconnect for ${number}; keep credentials for a fresh pairing attempt.`, 'info');
                 socket.ev.removeAllListeners();
-                await delay(5000);
+                return;
+            }
+
+            const restartAttempts = reconnectAttemptsByNumber.get(sn) || 0;
+            if (restartAttempts < maxRestartAttempts) {
+                const nextAttempt = restartAttempts + 1;
+                reconnectAttemptsByNumber.set(sn, nextAttempt);
+                sessionStatus.set(sn, { status: 'reconnecting', lastActive: Date.now() });
+                waqarLog(`Reconnecting ${number} (${nextAttempt}/${maxRestartAttempts})...`, 'warning');
+                socket.ev.removeAllListeners();
+                await delay(5000 * nextAttempt);
                 try {
+                    if (intentionalDisconnects.has(sn) || activeSockets.has(sn)) return;
+                    global[`waqar_lock_${sn}`] = false;
                     const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
                     await waqarPair(number, mockRes);
                 } catch (e) { waqarLog(`Reconnection failed for ${number}: ${e.message}`, 'error'); }
             } else {
+                sessionStatus.set(sn, { status: 'reconnect_failed', lastActive: Date.now() });
                 waqarLog(`Max restart attempts reached for ${number}.`, 'error');
             }
         }
-        if (connection === 'open') { restartAttempts = 0; }
+        if (connection === 'open') {
+            reconnectAttemptsByNumber.delete(number.replace(/[^0-9]/g, ''));
+        }
     });
 }
 
@@ -1409,17 +1435,22 @@ router.get('/disconnect', async (req, res) => {
     
     const n = number.replace(/[^0-9]/g, '');
     if (!activeSockets.has(n)) return res.status(404).json({ error: 'Not found' });
+    intentionalDisconnects.add(n);
     try {
         const socket = activeSockets.get(n);
         await socket.ws.close();
         socket.ev.removeAllListeners();
         activeSockets.delete(n);
         socketCreationTime.delete(n);
-        sessionStatus.delete(n);
+        reconnectAttemptsByNumber.delete(n);
+        sessionStatus.set(n, { status: 'disconnected', lastActive: Date.now() });
+        await fs.remove(path.join(__dirname, 'session', `session_${n}`)).catch(() => {});
         await deleteSessionFromGitHub(n);
         res.json({ status: 'success', message: 'Disconnected' });
     } catch (e) {
         res.status(500).json({ error: 'Failed to disconnect' });
+    } finally {
+        intentionalDisconnects.delete(n);
     }
 });
 
@@ -1491,6 +1522,7 @@ router.get('/force-code', async (req, res) => {
         // ============================================
         
         if (activeSockets.has(sanitizedNumber)) {
+            intentionalDisconnects.add(sanitizedNumber);
             try {
                 const socket = activeSockets.get(sanitizedNumber);
                 if (socket.ws) {
@@ -1499,10 +1531,13 @@ router.get('/force-code', async (req, res) => {
                 socket.ev?.removeAllListeners();
                 activeSockets.delete(sanitizedNumber);
                 socketCreationTime.delete(sanitizedNumber);
+                reconnectAttemptsByNumber.delete(sanitizedNumber);
                 sessionStatus.delete(sanitizedNumber);
                 waqarLog(`✅ Removed from active sockets: ${sanitizedNumber}`, 'success');
             } catch (e) {
                 waqarLog(`Cleanup error: ${e.message}`, 'error');
+            } finally {
+                intentionalDisconnects.delete(sanitizedNumber);
             }
         }
 
