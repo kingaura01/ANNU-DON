@@ -1036,9 +1036,22 @@ async function getCode() {
         // ── Check status ──
         const statusRes = await fetch(`/pair-status?number=${num}`);
         const statusData = await statusRes.json();
+        const currentStatus = statusData.data?.status || statusData.status;
 
-        if (statusData.status === 'connected') {
+        if (currentStatus === 'connected' || statusData.data?.isActive === true) {
             showResult('✅ Already Connected!\nUse FORCE PAIRING to reset', 'warning');
+            setLoading(false);
+            return;
+        }
+
+        if (currentStatus === 'reconnecting') {
+            showResult('⏳ Session is reconnecting. Please wait a moment, then check status again.', 'info');
+            setLoading(false);
+            return;
+        }
+
+        if (currentStatus === 'reconnect_failed') {
+            showResult('⚠️ Automatic reconnect failed. Use FORCE PAIRING to clear the invalid session and pair again.', 'warning');
             setLoading(false);
             return;
         }
