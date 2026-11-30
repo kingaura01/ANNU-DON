@@ -1090,11 +1090,13 @@ async function forcePair() {
         const res = await fetch(`/force-code?number=${num}`);
         const data = await res.json();
 
-        if (data.code) {
-            showResult(data.code, 'success', true);
+        // /force-code returns the code inside data.data.code.
+        const pairCode = data.code || data.data?.code;
+        if (res.ok && data.status === 'success' && pairCode) {
+            showResult(pairCode, 'success', true);
             showToast('✅ Force pairing successful! Copy code.', 'success');
         } else {
-            showResult(data.message || '❌ Force Pairing Failed', 'error');
+            showResult(data.message || data.error || '❌ Force Pairing Failed', 'error');
             showToast('❌ Force pairing failed', 'error');
         }
     } catch (e) {
