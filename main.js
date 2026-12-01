@@ -320,6 +320,30 @@ async function closeSocketAndWait(socket, timeoutMs = 3000) {
     socket.ev?.removeAllListeners();
 }
 
+function waitForPairingReady(socket, timeoutMs = 30000) {
+    return new Promise(resolve => {
+        let settled = false;
+        let timer;
+        const finish = result => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            socket.ev?.removeListener('connection.update', onUpdate);
+            resolve(result);
+        };
+        const onUpdate = update => {
+            if (update?.qr) {
+                finish({ ready: true });
+            } else if (update?.connection === 'close') {
+                finish({ ready: false, error: update.lastDisconnect?.error || new Error('Socket closed before WhatsApp pairing became ready') });
+            }
+        };
+
+        socket.ev?.on('connection.update', onUpdate);
+        timer = setTimeout(() => finish({ ready: false, error: new Error('Timed out waiting for WhatsApp pairing readiness') }), timeoutMs);
+    });
+}
+
 // ========== SPAM PREVENTION ==========
 const RATE_LIMIT = 5;
 const RATE_WINDOW = 1000;
@@ -759,7 +783,7 @@ async function waqarPair(number, res = null) {
 
         await WA_VERSION_READY;
         const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
-        const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'fatal' : 'debug' });
+        const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || (process.env.NODE_ENV === 'production' ? 'warn' : 'debug') });
         const store = createStore();
 
         conn = makeWASocket({
@@ -768,7 +792,7 @@ async function waqarPair(number, res = null) {
                 keys: makeCacheableSignalKeyStore(state.keys, logger),
             },
             printQRInTerminal: false,
-            logger: pino({ level: "silent" }),
+            logger,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 0,
             keepAliveIntervalMs: 10000,
@@ -790,6 +814,7 @@ async function waqarPair(number, res = null) {
             pairCode: null
         });
         store.bind(conn.ev);
+        const pairingReady = state.creds.registered ? null : waitForPairingReady(conn);
 
         setupCallHandlers(conn, number);
         setupAutoRestart(conn, number);
@@ -832,9 +857,12 @@ async function waqarPair(number, res = null) {
         if (!conn.authState.creds.registered) {
             waqarLog(`🔐 Starting NEW pairing process for ${sanitizedNumber}`, 'info');
             try {
-                await delay(3000);
+                const readiness = await pairingReady;
+                if (!readiness?.ready) {
+                    throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
+                }
                 const code = await conn.requestPairingCode(sanitizedNumber);
-                waqarLog(`Pairing Code for ${sanitizedNumber}: ${code}`, 'success');
+                waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
                 sessionStatus.set(sanitizedNumber, { 
                     status: 'awaiting_pairing',
                     lastActive: Date.now(),
@@ -1512,6 +1540,7 @@ function setupAutoRestart(socket, number) {
                 waqarLog(`Restart required for ${number} - reconnecting now...`, 'info');
                 sessionStatus.set(sn, { status: 'reconnecting', lastActive: Date.now() });
                 socket.ev.removeAllListeners();
+                await waitForSessionPersistence(sn);
                 await delay(1000);
                 try {
                     const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
@@ -1752,7 +1781,7 @@ router.get('/force-code', async (req, res) => {
 
         await WA_VERSION_READY;
         const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
-        const logger = pino({ level: 'silent' });
+        const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || (process.env.NODE_ENV === 'production' ? 'warn' : 'debug') });
 
         // ============================================
         // STEP 3: CREATE SOCKET AND GET CODE
@@ -1764,7 +1793,7 @@ router.get('/force-code', async (req, res) => {
                 keys: makeCacheableSignalKeyStore(state.keys, logger),
             },
             printQRInTerminal: false,
-            logger: pino({ level: 'silent' }),
+            logger,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 0,
             keepAliveIntervalMs: 10000,
@@ -1778,6 +1807,7 @@ router.get('/force-code', async (req, res) => {
             getMessage: async () => ({}),
         });
 
+        const pairingReady = waitForPairingReady(conn);
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
         sessionStatus.set(sanitizedNumber, { status: 'pairing', lastActive: Date.now(), pairCode: null });
@@ -1821,7 +1851,10 @@ router.get('/force-code', async (req, res) => {
             }
         });
 
-        await delay(2000);
+        const readiness = await pairingReady;
+        if (!readiness?.ready) {
+            throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
+        }
 
         // ============================================
         // STEP 5: GET PAIRING CODE
@@ -1882,7 +1915,7 @@ router.get('/force-code', async (req, res) => {
         // IMPORTANT: We keep the connection open so it can fully connect
         // and save the session properly
 
-        waqarLog(`🔥 Force pairing successful for ${sanitizedNumber}: ${code}`, 'success');
+        waqarLog(`🔥 Force pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
 
         // ============================================
         // STEP 7: SAVE TO ACTIVE SESSIONS
