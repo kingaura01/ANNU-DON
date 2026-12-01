@@ -5,5 +5,5 @@ nixPkgs = ["...", "curl", "ffmpeg"]
 [phases.install]
 cmds = [
   "...",
-  "mkdir -p /app/bin && case \"$(uname -m)\" in x86_64|amd64) asset=yt-dlp_linux ;; aarch64|arm64) asset=yt-dlp_linux_aarch64 ;; *) echo \"Unsupported architecture: $(uname -m)\" >&2; exit 1 ;; esac && curl -fsSL \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/$asset\" -o /app/bin/yt-dlp && chmod 755 /app/bin/yt-dlp"
+  "mkdir -p /app/bin && case \"$(uname -m)\" in x86_64|amd64) asset=yt-dlp_linux ;; aarch64|arm64) asset=yt-dlp_linux_aarch64 ;; *) echo \"Unsupported architecture: $(uname -m)\" >&2; exit 1 ;; esac && curl --fail --show-error --silent --location --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 90 \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/$asset\" -o /app/bin/yt-dlp.tmp && chmod 755 /app/bin/yt-dlp.tmp && mv /app/bin/yt-dlp.tmp /app/bin/yt-dlp"
 ]
