@@ -1039,13 +1039,19 @@ async function getCode() {
         const currentStatus = statusData.data?.status || statusData.status;
 
         if (currentStatus === 'connected' || statusData.data?.isActive === true) {
-            showResult('✅ Already Connected!\nUse FORCE PAIRING to reset', 'warning');
+            showResult('✅ This number is linked to the bot. Use FORCE PAIRING only if you want to remove that session and create a fresh code.', 'warning');
             setLoading(false);
             return;
         }
 
         if (currentStatus === 'reconnecting') {
             showResult('⏳ Session is reconnecting. Please wait a moment, then check status again.', 'info');
+            setLoading(false);
+            return;
+        }
+
+        if (['pairing', 'connecting', 'awaiting_pairing'].includes(currentStatus)) {
+            showResult('⏳ A pairing attempt is still in progress. Use the code already shown, or wait for the attempt to finish before requesting another.', 'info');
             setLoading(false);
             return;
         }
@@ -1064,9 +1070,11 @@ async function getCode() {
             showResult(data.code, 'success', true);
             showToast('✅ Code generated! Copy it now.', 'success');
         } else if (data.status === 'already_connected') {
-            showResult('✅ Already Connected!\nUse FORCE PAIRING to reset', 'warning');
+            showResult('✅ This number is linked to the bot. Use FORCE PAIRING only if you want to remove that session and create a fresh code.', 'warning');
+        } else if (data.status === 'connection_in_progress') {
+            showResult(data.message || '⏳ Pairing or reconnect is still in progress. Wait, then check again.', 'info');
         } else {
-            showResult(data.message || '❌ Pairing Failed. Try Force Pair', 'error');
+            showResult([data.message, data.details || data.error].filter(Boolean).join(': ') || '❌ Pairing Failed. Try Force Pair', 'error');
             showToast('❌ Pairing failed', 'error');
         }
     } catch (e) {
@@ -1109,7 +1117,7 @@ async function forcePair() {
             showResult(pairCode, 'success', true);
             showToast('✅ Force pairing successful! Copy code.', 'success');
         } else {
-            showResult(data.message || data.error || '❌ Force Pairing Failed', 'error');
+            showResult([data.message, data.error].filter(Boolean).join(': ') || '❌ Force Pairing Failed', 'error');
             showToast('❌ Force pairing failed', 'error');
         }
     } catch (e) {

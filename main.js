@@ -213,6 +213,112 @@ const processedMessages = new Set();
 // 🔥 FIX: SESSION STATUS TRACKING (ADDED)
 // ============================================
 const sessionStatus = new Map();
+const sessionOperationLocks = new Map();
+const sessionPersistenceQueues = new Map();
+
+function acquireSessionOperation(number, operation) {
+    if (sessionOperationLocks.has(number)) return false;
+    sessionOperationLocks.set(number, operation);
+    return true;
+}
+
+function releaseSessionOperation(number, operation) {
+    if (sessionOperationLocks.get(number) === operation) {
+        sessionOperationLocks.delete(number);
+    }
+}
+
+async function snapshotAuthDirectory(sessionPath) {
+    const files = {};
+    if (!fs.existsSync(sessionPath)) return { format: 'baileys-multifile-v1', files };
+
+    async function walk(directory) {
+        for (const name of await fs.readdir(directory)) {
+            const fullPath = path.join(directory, name);
+            const stat = await fs.stat(fullPath);
+            if (stat.isDirectory()) {
+                await walk(fullPath);
+            } else if (stat.isFile()) {
+                const relativePath = path.relative(sessionPath, fullPath).split(path.sep).join('/');
+                files[relativePath] = await fs.readFile(fullPath, 'utf8');
+            }
+        }
+    }
+
+    await walk(sessionPath);
+    return { format: 'baileys-multifile-v1', files };
+}
+
+async function restoreAuthDirectory(sessionPath, snapshot) {
+    if (!snapshot || snapshot.format !== 'baileys-multifile-v1' ||
+        !snapshot.files || typeof snapshot.files !== 'object' || Array.isArray(snapshot.files)) {
+        return false;
+    }
+
+    for (const [relativePath, content] of Object.entries(snapshot.files)) {
+        const normalized = path.normalize(relativePath);
+        if (path.isAbsolute(normalized) || normalized === '..' || normalized.startsWith(`..${path.sep}`)) {
+            throw new Error('Invalid session snapshot path');
+        }
+        const targetPath = path.join(sessionPath, normalized);
+        await fs.ensureDir(path.dirname(targetPath));
+        await fs.writeFile(targetPath, typeof content === 'string' ? content : JSON.stringify(content));
+    }
+    return Object.prototype.hasOwnProperty.call(snapshot.files, 'creds.json');
+}
+
+async function persistAuthDirectory(number, sessionPath, saveCreds) {
+    await saveCreds();
+    const snapshot = await snapshotAuthDirectory(sessionPath);
+    const saved = await saveSessionToGitHub(number, snapshot);
+    if (!saved) throw new Error('GitHub did not confirm session persistence');
+    return true;
+}
+
+function queueSessionPersistence(number, task) {
+    const previous = sessionPersistenceQueues.get(number) || Promise.resolve();
+    const current = previous.catch(() => {}).then(task);
+    sessionPersistenceQueues.set(number, current);
+    return current.finally(() => {
+        if (sessionPersistenceQueues.get(number) === current) sessionPersistenceQueues.delete(number);
+    });
+}
+
+async function waitForSessionPersistence(number) {
+    const pending = sessionPersistenceQueues.get(number);
+    if (pending) await pending.catch(() => {});
+}
+
+async function closeSocketAndWait(socket, timeoutMs = 3000) {
+    const ws = socket?.ws;
+    if (!ws) {
+        socket?.ev?.removeAllListeners();
+        return;
+    }
+    if (ws.readyState === 3) {
+        socket.ev?.removeAllListeners();
+        return;
+    }
+
+    await new Promise(resolve => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        try {
+            if (typeof ws.once === 'function') ws.once('close', finish);
+            ws.close();
+            if (ws.readyState === 3) finish();
+        } catch (_) {
+            finish();
+        }
+    });
+    socket.ev?.removeAllListeners();
+}
 
 // ========== SPAM PREVENTION ==========
 const RATE_LIMIT = 5;
@@ -287,12 +393,13 @@ function getBotJid(socket) {
 }
 
 function isNumberAlreadyConnected(number) {
-    return activeSockets.has(number.replace(/[^0-9]/g, ''));
+    const sanitizedNumber = number.replace(/[^0-9]/g, '');
+    return activeSockets.has(sanitizedNumber) && sessionStatus.get(sanitizedNumber)?.status === 'connected';
 }
 
 function getConnectionStatus(number) {
     const n = number.replace(/[^0-9]/g, '');
-    const isConnected = activeSockets.has(n);
+    const isConnected = activeSockets.has(n) && sessionStatus.get(n)?.status === 'connected';
     const connectionTime = socketCreationTime.get(n);
     return {
         isConnected,
@@ -579,7 +686,7 @@ async function reactToChannel(conn, channelJid, postId, emoji) {
 // 🔧 WHATSAPP WEB VERSION (fixes "Couldn't link device")
 // ============================================
 let WA_VERSION;
-(async () => {
+const WA_VERSION_READY = (async () => {
     try {
         const { version } = await fetchLatestBaileysVersion();
         WA_VERSION = version;
@@ -587,6 +694,7 @@ let WA_VERSION;
     } catch (e) {
         console.log('[WA] Could not fetch latest version, using library default');
     }
+    return WA_VERSION;
 })();
 
 // ============================================
@@ -594,38 +702,38 @@ let WA_VERSION;
 // ============================================
 
 async function waqarPair(number, res = null) {
-    let connectionLockKey;
-    const sanitizedNumber = number.replace(/[^0-9]/g, '');
+    const sanitizedNumber = String(number || '').replace(/[^0-9]/g, '');
+    const operation = Symbol('pair');
+    let conn = null;
+    let sessionPath;
+
+    if (sanitizedNumber.length < 5) {
+        if (res && !res.headersSent) return res.status(400).json({ status: 'error', message: 'A valid full phone number is required.' });
+        return;
+    }
+
+    const existingSocket = activeSockets.get(sanitizedNumber);
+    if (existingSocket) {
+        const currentState = sessionStatus.get(sanitizedNumber)?.status;
+        if (currentState === 'connected') {
+            if (res && !res.headersSent) return res.json({ status: 'already_connected', message: 'Number is already connected' });
+            return;
+        }
+        if (res && !res.headersSent) return res.status(409).json({ status: 'connection_in_progress', message: 'A pairing or reconnect attempt is already in progress.' });
+        return;
+    }
+
+    if (!acquireSessionOperation(sanitizedNumber, operation)) {
+        if (res && !res.headersSent) return res.status(409).json({ status: 'connection_in_progress', message: 'A session operation is already in progress.' });
+        return;
+    }
 
     try {
-        if (activeSockets.has(sanitizedNumber)) {
-            waqarLog(`📌 ${sanitizedNumber} already connected`, 'info');
-            if (res && !res.headersSent) {
-                return res.json({ 
-                    status: 'already_connected', 
-                    message: 'Number is already connected'
-                });
-            }
-            return;
-        }
+        sessionPath = path.join(__dirname, 'session', `session_${sanitizedNumber}`);
 
-        const sessionPath = path.join(__dirname, 'session', `session_${sanitizedNumber}`);
-        
-        // Clean stale session
-        if (fs.existsSync(sessionPath)) {
-            const credsPath = path.join(sessionPath, 'creds.json');
-            if (!fs.existsSync(credsPath)) {
-                await fs.remove(sessionPath);
-                waqarLog(`🧹 Removed stale session folder for ${sanitizedNumber}`, 'info');
-            }
+        if (fs.existsSync(sessionPath) && !fs.existsSync(path.join(sessionPath, 'creds.json'))) {
+            waqarLog(`Partial local auth state found for ${sanitizedNumber}; preserving files while restoring.`, 'warning');
         }
-
-        connectionLockKey = `waqar_lock_${sanitizedNumber}`;
-        if (global[connectionLockKey]) {
-            if (res && !res.headersSent) return res.json({ status: 'connection_in_progress' });
-            return;
-        }
-        global[connectionLockKey] = true;
 
         const localCreds = path.join(sessionPath, 'creds.json');
         if (fs.existsSync(localCreds)) {
@@ -633,20 +741,28 @@ async function waqarPair(number, res = null) {
         } else {
             const existingSession = await getSessionFromGitHub(sanitizedNumber);
             if (existingSession) {
-                fs.ensureDirSync(sessionPath);
-                fs.writeFileSync(localCreds, JSON.stringify(existingSession, null, 2));
-                waqarLog(`🔄 Restored existing session from GitHub for ${sanitizedNumber}`, 'success');
+                const restored = await restoreAuthDirectory(sessionPath, existingSession);
+                if (!restored) {
+                    if (existingSession.format === 'baileys-multifile-v1') {
+                        throw new Error('GitHub session snapshot is incomplete; local files were preserved.');
+                    }
+                    fs.ensureDirSync(sessionPath);
+                    fs.writeFileSync(localCreds, JSON.stringify(existingSession, null, 2));
+                    waqarLog(`⚠️ Restored legacy creds-only session for ${sanitizedNumber}; signal keys may not be available.`, 'warning');
+                } else {
+                    waqarLog(`🔄 Restored complete multi-file session from GitHub for ${sanitizedNumber}`, 'success');
+                }
             } else {
                 waqarLog(`No saved session for ${sanitizedNumber} — new pairing required`, 'info');
-                if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
             }
         }
 
+        await WA_VERSION_READY;
         const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
         const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'fatal' : 'debug' });
         const store = createStore();
 
-        const conn = makeWASocket({
+        conn = makeWASocket({
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -668,6 +784,11 @@ async function waqarPair(number, res = null) {
 
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
+        sessionStatus.set(sanitizedNumber, {
+            status: state.creds.registered ? 'reconnecting' : 'pairing',
+            lastActive: Date.now(),
+            pairCode: null
+        });
         store.bind(conn.ev);
 
         setupCallHandlers(conn, number);
@@ -695,6 +816,19 @@ async function waqarPair(number, res = null) {
             return trueFileName;
         };
 
+        const persistCurrentSession = () => queueSessionPersistence(
+            sanitizedNumber,
+            () => persistAuthDirectory(sanitizedNumber, sessionPath, saveCreds)
+        );
+        conn.ev.on('creds.update', async () => {
+            try {
+                await persistCurrentSession();
+                waqarLog(`💾 Complete session saved for ${sanitizedNumber}`, 'success');
+            } catch (e) {
+                console.error('[GitHub] Session snapshot save error:', e.message);
+            }
+        });
+
         if (!conn.authState.creds.registered) {
             waqarLog(`🔐 Starting NEW pairing process for ${sanitizedNumber}`, 'info');
             try {
@@ -702,7 +836,7 @@ async function waqarPair(number, res = null) {
                 const code = await conn.requestPairingCode(sanitizedNumber);
                 waqarLog(`Pairing Code for ${sanitizedNumber}: ${code}`, 'success');
                 sessionStatus.set(sanitizedNumber, { 
-                    status: 'paired', 
+                    status: 'awaiting_pairing',
                     lastActive: Date.now(),
                     pairCode: code 
                 });
@@ -728,18 +862,6 @@ async function waqarPair(number, res = null) {
             }
         }
 
-        conn.ev.on('creds.update', async () => {
-            await saveCreds();
-            try {
-                const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
-                const creds = JSON.parse(fileContent);
-                await saveSessionToGitHub(sanitizedNumber, creds);
-                waqarLog(`💾 Session saved to GitHub for ${sanitizedNumber}`, 'success');
-            } catch (e) {
-                console.error('[GitHub] Save error:', e.message);
-            }
-        });
-
         conn.ev.on('messages.update', async (updates) => {
             try {
                 const botNum = getBotNumber(conn);
@@ -763,7 +885,8 @@ async function waqarPair(number, res = null) {
         });
 
         conn.ev.on('connection.update', async (update) => {
-            const { connection, lastDisconnect } = update;
+            const { connection } = update;
+            if (activeSockets.get(sanitizedNumber) !== conn) return;
             if (connection === 'open') {
                 if (config.GHOST_MODE === 'true') {
                     try { await conn.sendPresenceUpdate('unavailable'); } catch (e) {}
@@ -778,9 +901,7 @@ async function waqarPair(number, res = null) {
                 const userJid = jidNormalizedUser(conn.user.id);
                 
                 try {
-                    const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
-                    const creds = JSON.parse(fileContent);
-                    await saveSessionToGitHub(sanitizedNumber, creds);
+                    await persistCurrentSession();
                 } catch (e) {
                     console.error('[GitHub] Save on connect error:', e.message);
                 }
@@ -813,16 +934,6 @@ async function waqarPair(number, res = null) {
                     console.log(`[Connected] ✅ Welcome message sent to ${sanitizedNumber}`);
                 } catch (e) {
                     console.error('[Connected] Message error:', e.message);
-                }
-            }
-            if (connection === 'close') {
-                const reason = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
-                if (reason === DisconnectReason.loggedOut) {
-                    waqarLog(`Session logged out.`, 'error');
-                    await deleteSessionFromGitHub(sanitizedNumber);
-                    activeSockets.delete(sanitizedNumber);
-                    socketCreationTime.delete(sanitizedNumber);
-                    sessionStatus.delete(sanitizedNumber);
                 }
             }
         });
@@ -1271,9 +1382,22 @@ async function waqarPair(number, res = null) {
 
     } catch (err) {
         waqarLog(`𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 Pair error: ${err.message}`, 'error');
-        if (res && !res.headersSent) return res.json({ error: 'Internal Server Error', details: err.message });
+        if (conn) {
+            try { await closeSocketAndWait(conn); } catch (_) {}
+            if (activeSockets.get(sanitizedNumber) === conn) {
+                activeSockets.delete(sanitizedNumber);
+                socketCreationTime.delete(sanitizedNumber);
+                sessionStatus.set(sanitizedNumber, { status: 'pairing_failed', lastActive: Date.now(), error: err.message });
+            }
+            if (conn.authState?.creds?.registered !== true) {
+                await waitForSessionPersistence(sanitizedNumber);
+                if (sessionPath) await fs.remove(sessionPath).catch(() => {});
+                await deleteSessionFromGitHub(sanitizedNumber);
+            }
+        }
+        if (res && !res.headersSent) return res.status(500).json({ status: 'error', message: 'Pairing attempt failed; saved credentials were preserved.', details: err.message });
     } finally {
-        if (connectionLockKey) global[connectionLockKey] = false;
+        releaseSessionOperation(sanitizedNumber, operation);
     }
 }
 
@@ -1325,26 +1449,48 @@ async function setupCallHandlers(socket, number) {
 // ========== AUTO RESTART ==========
 function setupAutoRestart(socket, number) {
     const maxRestartAttempts = 3;
+    const sn = number.replace(/[^0-9]/g, '');
+    let stableOpenTimer = null;
 
     socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
+        if (connection === 'connecting') {
+            if (activeSockets.get(sn) === socket) {
+                sessionStatus.set(sn, { status: 'connecting', lastActive: Date.now(), pairCode: sessionStatus.get(sn)?.pairCode || null });
+            }
+            return;
+        }
+        if (connection === 'open') {
+            if (activeSockets.get(sn) !== socket) return;
+            sessionStatus.set(sn, { status: 'connected', lastActive: Date.now(), pairCode: sessionStatus.get(sn)?.pairCode || null });
+            if (stableOpenTimer) clearTimeout(stableOpenTimer);
+            stableOpenTimer = setTimeout(() => {
+                if (activeSockets.get(sn) === socket && sessionStatus.get(sn)?.status === 'connected') {
+                    reconnectAttemptsByNumber.delete(sn);
+                }
+            }, 60000);
+            return;
+        }
         if (connection === 'close') {
-            const sn = number.replace(/[^0-9]/g, '');
             const statusCode = lastDisconnect?.error?.output?.statusCode || lastDisconnect?.error?.statusCode;
             const errorMessage = lastDisconnect?.error?.message || '';
             waqarLog(`Connection closed for ${number}: ${statusCode} - ${errorMessage}`, 'warning');
 
+            if (stableOpenTimer) clearTimeout(stableOpenTimer);
+            if (activeSockets.get(sn) !== socket) {
+                socket.ev.removeAllListeners();
+                return;
+            }
+
             // Do not let an old socket tear down a newer one or undo a user-requested disconnect.
             if (intentionalDisconnects.has(sn)) {
-                if (activeSockets.get(sn) === socket) activeSockets.delete(sn);
+                activeSockets.delete(sn);
                 socketCreationTime.delete(sn);
                 reconnectAttemptsByNumber.delete(sn);
                 sessionStatus.set(sn, { status: 'disconnected', lastActive: Date.now() });
                 socket.ev.removeAllListeners();
                 return;
             }
-            if (activeSockets.get(sn) !== socket) return;
-
             activeSockets.delete(sn);
             socketCreationTime.delete(sn);
 
@@ -1353,6 +1499,7 @@ function setupAutoRestart(socket, number) {
                 waqarLog(`WhatsApp session logged out for ${number}; clearing invalid credentials.`, 'warning');
                 reconnectAttemptsByNumber.delete(sn);
                 sessionStatus.set(sn, { status: 'logged_out', lastActive: Date.now() });
+                await waitForSessionPersistence(sn);
                 await fs.remove(path.join(__dirname, 'session', `session_${sn}`)).catch(() => {});
                 await deleteSessionFromGitHub(sn);
                 socket.ev.removeAllListeners();
@@ -1364,7 +1511,6 @@ function setupAutoRestart(socket, number) {
             if (statusCode === DisconnectReason.restartRequired) {
                 waqarLog(`Restart required for ${number} - reconnecting now...`, 'info');
                 sessionStatus.set(sn, { status: 'reconnecting', lastActive: Date.now() });
-                global[`waqar_lock_${sn}`] = false;
                 socket.ev.removeAllListeners();
                 await delay(1000);
                 try {
@@ -1395,8 +1541,7 @@ function setupAutoRestart(socket, number) {
                 socket.ev.removeAllListeners();
                 await delay(5000 * nextAttempt);
                 try {
-                    if (intentionalDisconnects.has(sn) || activeSockets.has(sn)) return;
-                    global[`waqar_lock_${sn}`] = false;
+                    if (intentionalDisconnects.has(sn) || activeSockets.has(sn) || sessionOperationLocks.has(sn)) return;
                     const mockRes = { headersSent: false, send: () => {}, status: () => mockRes, setHeader: () => {}, json: () => {} };
                     await waqarPair(number, mockRes);
                 } catch (e) { waqarLog(`Reconnection failed for ${number}: ${e.message}`, 'error'); }
@@ -1404,9 +1549,6 @@ function setupAutoRestart(socket, number) {
                 sessionStatus.set(sn, { status: 'reconnect_failed', lastActive: Date.now() });
                 waqarLog(`Max restart attempts reached for ${number}.`, 'error');
             }
-        }
-        if (connection === 'open') {
-            reconnectAttemptsByNumber.delete(number.replace(/[^0-9]/g, ''));
         }
     });
 }
@@ -1452,6 +1594,9 @@ router.get('/status', async (req, res) => {
 });
 
 router.get('/disconnect', async (req, res) => {
+    const operation = Symbol('disconnect');
+    let n = '';
+    let lockAcquired = false;
     const { number, key } = req.query;
     if (!number) return res.status(400).json({ error: 'Number required' });
     
@@ -1463,17 +1608,21 @@ router.get('/disconnect', async (req, res) => {
         });
     }
     
-    const n = number.replace(/[^0-9]/g, '');
-    if (!activeSockets.has(n)) return res.status(404).json({ error: 'Not found' });
+    n = String(number).replace(/[^0-9]/g, '');
+    if (n.length < 5) return res.status(400).json({ error: 'A valid full phone number is required.' });
+    lockAcquired = acquireSessionOperation(n, operation);
+    if (!lockAcquired) return res.status(409).json({ status: 'connection_in_progress', message: 'Another session operation is already in progress.' });
     intentionalDisconnects.add(n);
     try {
         const socket = activeSockets.get(n);
-        await socket.ws.close();
-        socket.ev.removeAllListeners();
-        activeSockets.delete(n);
+        if (socket) {
+            await closeSocketAndWait(socket);
+            if (activeSockets.get(n) === socket) activeSockets.delete(n);
+        }
         socketCreationTime.delete(n);
         reconnectAttemptsByNumber.delete(n);
         sessionStatus.set(n, { status: 'disconnected', lastActive: Date.now() });
+        await waitForSessionPersistence(n);
         await fs.remove(path.join(__dirname, 'session', `session_${n}`)).catch(() => {});
         await deleteSessionFromGitHub(n);
         res.json({ status: 'success', message: 'Disconnected' });
@@ -1481,18 +1630,19 @@ router.get('/disconnect', async (req, res) => {
         res.status(500).json({ error: 'Failed to disconnect' });
     } finally {
         intentionalDisconnects.delete(n);
+        if (lockAcquired) releaseSessionOperation(n, operation);
     }
 });
 
-router.get('/active', (req, res) => res.json({
-    count: activeSockets.size,
-    numbers: Array.from(activeSockets.keys())
-}));
+router.get('/active', (req, res) => {
+    const numbers = Array.from(activeSockets.keys()).filter(number => sessionStatus.get(number)?.status === 'connected');
+    return res.json({ count: numbers.length, numbers });
+});
 
 router.get('/ping', (req, res) => res.json({
     status: 'active',
     message: `${BOT_NAME} is running 🔥`,
-    activeSessions: activeSockets.size
+    activeSessions: Array.from(activeSockets.keys()).filter(number => sessionStatus.get(number)?.status === 'connected').length
 }));
 
 router.get('/users', async (req, res) => {
@@ -1535,6 +1685,10 @@ router.get('/users', async (req, res) => {
 // ============================================
 
 router.get('/force-code', async (req, res) => {
+    const operation = Symbol('force-pair');
+    let sanitizedNumber = '';
+    let conn = null;
+    let lockAcquired = false;
     try {
         const { number } = req.query;
         if (!number) {
@@ -1544,7 +1698,10 @@ router.get('/force-code', async (req, res) => {
             });
         }
 
-        const sanitizedNumber = number.replace(/[^0-9]/g, '');
+        sanitizedNumber = String(number).replace(/[^0-9]/g, '');
+        if (sanitizedNumber.length < 5) return res.status(400).json({ status: 'error', message: 'A valid full phone number is required.' });
+        lockAcquired = acquireSessionOperation(sanitizedNumber, operation);
+        if (!lockAcquired) return res.status(409).json({ status: 'connection_in_progress', message: 'Another session operation is already in progress.' });
         waqarLog(`🔥 FORCE PAIRING requested for ${sanitizedNumber}`, 'warning');
 
         // ============================================
@@ -1555,10 +1712,7 @@ router.get('/force-code', async (req, res) => {
             intentionalDisconnects.add(sanitizedNumber);
             try {
                 const socket = activeSockets.get(sanitizedNumber);
-                if (socket.ws) {
-                    await socket.ws.close();
-                }
-                socket.ev?.removeAllListeners();
+                await closeSocketAndWait(socket);
                 activeSockets.delete(sanitizedNumber);
                 socketCreationTime.delete(sanitizedNumber);
                 reconnectAttemptsByNumber.delete(sanitizedNumber);
@@ -1566,12 +1720,11 @@ router.get('/force-code', async (req, res) => {
                 waqarLog(`✅ Removed from active sockets: ${sanitizedNumber}`, 'success');
             } catch (e) {
                 waqarLog(`Cleanup error: ${e.message}`, 'error');
-            } finally {
-                intentionalDisconnects.delete(sanitizedNumber);
-            }
+            } finally { intentionalDisconnects.delete(sanitizedNumber); }
         }
 
         const sessionPath = path.join(__dirname, 'session', `session_${sanitizedNumber}`);
+        await waitForSessionPersistence(sanitizedNumber);
         if (fs.existsSync(sessionPath)) {
             try {
                 await fs.remove(sessionPath);
@@ -1588,11 +1741,6 @@ router.get('/force-code', async (req, res) => {
             waqarLog(`GitHub delete error: ${e.message}`, 'error');
         }
 
-        const lockKey = `waqar_lock_${sanitizedNumber}`;
-        if (global[lockKey]) {
-            global[lockKey] = false;
-        }
-
         await delay(2000);
 
         // ============================================
@@ -1602,6 +1750,7 @@ router.get('/force-code', async (req, res) => {
         fs.ensureDirSync(sessionPath);
         waqarLog(`📁 Created fresh session folder: ${sanitizedNumber}`, 'info');
 
+        await WA_VERSION_READY;
         const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
         const logger = pino({ level: 'silent' });
 
@@ -1609,7 +1758,7 @@ router.get('/force-code', async (req, res) => {
         // STEP 3: CREATE SOCKET AND GET CODE
         // ============================================
 
-        const conn = makeWASocket({
+        conn = makeWASocket({
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -1629,21 +1778,26 @@ router.get('/force-code', async (req, res) => {
             getMessage: async () => ({}),
         });
 
+        socketCreationTime.set(sanitizedNumber, Date.now());
+        activeSockets.set(sanitizedNumber, conn);
+        sessionStatus.set(sanitizedNumber, { status: 'pairing', lastActive: Date.now(), pairCode: null });
+        setupCallHandlers(conn, sanitizedNumber);
+        setupAutoRestart(conn, sanitizedNumber);
+
         // ============================================
         // STEP 4: SETUP CREDS UPDATE HANDLER (IMPORTANT!)
         // ============================================
         
-        let codeReceived = false;
-        let pairCode = null;
+        const persistCurrentSession = () => queueSessionPersistence(
+            sanitizedNumber,
+            () => persistAuthDirectory(sanitizedNumber, sessionPath, saveCreds)
+        );
 
         // Listen for creds update to save session
         conn.ev.on('creds.update', async () => {
             try {
-                await saveCreds();
-                const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
-                const creds = JSON.parse(fileContent);
-                await saveSessionToGitHub(sanitizedNumber, creds);
-                waqarLog(`💾 Session saved to GitHub for ${sanitizedNumber}`, 'success');
+                await persistCurrentSession();
+                waqarLog(`💾 Complete session saved for ${sanitizedNumber}`, 'success');
             } catch (e) {
                 console.error('[GitHub] Save error:', e.message);
             }
@@ -1652,17 +1806,14 @@ router.get('/force-code', async (req, res) => {
         // Listen for connection update
         conn.ev.on('connection.update', async (update) => {
             const { connection } = update;
-            if (connection === 'open') {
+            if (activeSockets.get(sanitizedNumber) === conn && connection === 'open') {
                 if (config.GHOST_MODE === 'true') {
                     try { await conn.sendPresenceUpdate('unavailable'); } catch (e) {}
                 }
                 waqarLog(`✅ Connection opened for ${sanitizedNumber}`, 'success');
                 // Save session on connection
                 try {
-                    await saveCreds();
-                    const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
-                    const creds = JSON.parse(fileContent);
-                    await saveSessionToGitHub(sanitizedNumber, creds);
+                    await persistCurrentSession();
                     waqarLog(`💾 Session saved on connection for ${sanitizedNumber}`, 'success');
                 } catch (e) {
                     console.error('[GitHub] Save on connection error:', e.message);
@@ -1685,13 +1836,11 @@ router.get('/force-code', async (req, res) => {
                 attempts++;
                 waqarLog(`🔄 Attempt ${attempts} to get pairing code for ${sanitizedNumber}`, 'info');
                 code = await conn.requestPairingCode(sanitizedNumber);
-                pairCode = code;
-                codeReceived = true;
                 waqarLog(`✅ Pairing code received: ${code}`, 'success');
                 
                 // Save code in session status
                 sessionStatus.set(sanitizedNumber, { 
-                    status: 'force_paired', 
+                    status: 'awaiting_pairing',
                     lastActive: Date.now(),
                     pairCode: code 
                 });
@@ -1706,9 +1855,18 @@ router.get('/force-code', async (req, res) => {
 
         if (!code) {
             try {
-                await conn.ws?.close();
-                conn.ev?.removeAllListeners();
+                await closeSocketAndWait(conn);
             } catch (e) {}
+            await waitForSessionPersistence(sanitizedNumber);
+            if (activeSockets.get(sanitizedNumber) === conn) {
+                activeSockets.delete(sanitizedNumber);
+                socketCreationTime.delete(sanitizedNumber);
+                sessionStatus.set(sanitizedNumber, { status: 'pairing_failed', lastActive: Date.now() });
+            }
+            if (conn.authState?.creds?.registered !== true) {
+                await fs.remove(sessionPath).catch(() => {});
+                await deleteSessionFromGitHub(sanitizedNumber);
+            }
             
             return res.status(500).json({
                 status: 'error',
@@ -1730,17 +1888,11 @@ router.get('/force-code', async (req, res) => {
         // STEP 7: SAVE TO ACTIVE SESSIONS
         // ============================================
         
-        socketCreationTime.set(sanitizedNumber, Date.now());
-        activeSockets.set(sanitizedNumber, conn);
         sessionStatus.set(sanitizedNumber, { 
-            status: 'connecting', 
+            status: 'awaiting_pairing',
             lastActive: Date.now(),
             pairCode: code 
         });
-
-        // Setup handlers for the connection
-        setupCallHandlers(conn, sanitizedNumber);
-        setupAutoRestart(conn, sanitizedNumber);
 
         // ============================================
         // STEP 8: RETURN RESPONSE
@@ -1762,50 +1914,76 @@ router.get('/force-code', async (req, res) => {
 
     } catch (error) {
         waqarLog(`Force pairing error: ${error.message}`, 'error');
+        if (conn) {
+            try { await closeSocketAndWait(conn); } catch (_) {}
+            await waitForSessionPersistence(sanitizedNumber);
+            if (activeSockets.get(sanitizedNumber) === conn) {
+                activeSockets.delete(sanitizedNumber);
+                socketCreationTime.delete(sanitizedNumber);
+                sessionStatus.set(sanitizedNumber, { status: 'pairing_failed', lastActive: Date.now(), error: error.message });
+            }
+            if (conn.authState?.creds?.registered !== true && sanitizedNumber) {
+                const failedSessionPath = path.join(__dirname, 'session', `session_${sanitizedNumber}`);
+                await fs.remove(failedSessionPath).catch(() => {});
+                await deleteSessionFromGitHub(sanitizedNumber);
+            }
+        }
         return res.status(500).json({
             status: 'error',
             message: 'Force pairing failed',
             error: error.message,
             suggestion: 'Try /code?number=XXXXX for normal pairing'
         });
+    } finally {
+        if (lockAcquired) releaseSessionOperation(sanitizedNumber, operation);
     }
 });
 
 router.get('/force-reset', async (req, res) => {
+    const operation = Symbol('force-reset');
+    let sanitizedNumber = '';
+    let lockAcquired = false;
     try {
-        const { number } = req.query;
+        const { number, key } = req.query;
         if (!number) {
             return res.status(400).json({ status: 'error', message: 'Number required' });
         }
 
-        const sanitizedNumber = number.replace(/[^0-9]/g, '');
+        sanitizedNumber = String(number).replace(/[^0-9]/g, '');
+        if (sanitizedNumber.length < 5) return res.status(400).json({ status: 'error', message: 'A valid full phone number is required.' });
+        const isOwnerReq = OWNER_NUMBER.some(owner => sanitizedNumber === String(owner).replace(/[^0-9]/g, ''));
+        if (!isOwnerReq && (!config.OWNER_KEY || key !== config.OWNER_KEY)) {
+            return res.status(403).json({ status: 'error', message: 'Unauthorized. Owner number or owner key required.' });
+        }
+        lockAcquired = acquireSessionOperation(sanitizedNumber, operation);
+        if (!lockAcquired) return res.status(409).json({ status: 'connection_in_progress', message: 'Another session operation is already in progress.' });
         waqarLog(`🔥 FORCE RESET requested for ${sanitizedNumber}`, 'warning');
 
         if (activeSockets.has(sanitizedNumber)) {
             try {
                 const socket = activeSockets.get(sanitizedNumber);
-                await socket.ws.close();
-                socket.ev.removeAllListeners();
-                activeSockets.delete(sanitizedNumber);
+                intentionalDisconnects.add(sanitizedNumber);
+                await closeSocketAndWait(socket);
+                if (activeSockets.get(sanitizedNumber) === socket) activeSockets.delete(sanitizedNumber);
                 socketCreationTime.delete(sanitizedNumber);
-                sessionStatus.delete(sanitizedNumber);
+                sessionStatus.set(sanitizedNumber, { status: 'disconnected', lastActive: Date.now() });
                 waqarLog(`✅ Disconnected ${sanitizedNumber}`, 'success');
             } catch (error) {
                 waqarLog(`Disconnect error: ${error.message}`, 'error');
+            } finally {
+                intentionalDisconnects.delete(sanitizedNumber);
             }
         }
 
         const sessionPath = path.join(__dirname, 'session', `session_${sanitizedNumber}`);
+        await waitForSessionPersistence(sanitizedNumber);
         if (fs.existsSync(sessionPath)) {
             try { await fs.remove(sessionPath); } catch (error) {}
         }
 
         await deleteSessionFromGitHub(sanitizedNumber);
 
-        const lockKey = `waqar_lock_${sanitizedNumber}`;
-        if (global[lockKey]) global[lockKey] = false;
-
-        for (const [key] of messageCache) {
+        for (const key of messageCache.cache.keys()) {
             if (key.includes(sanitizedNumber)) messageCache.delete(key);
         }
 
@@ -1828,6 +2006,8 @@ router.get('/force-reset', async (req, res) => {
             message: 'Force reset failed',
             error: error.message
         });
+    } finally {
+        if (lockAcquired) releaseSessionOperation(sanitizedNumber, operation);
     }
 });
 
@@ -1839,8 +2019,8 @@ router.get('/check-session', async (req, res) => {
         }
 
         const sanitizedNumber = number.replace(/[^0-9]/g, '');
-        const isActive = activeSockets.has(sanitizedNumber);
         const status = sessionStatus.get(sanitizedNumber) || { status: 'unknown' };
+        const isActive = activeSockets.has(sanitizedNumber) && status.status === 'connected';
 
         let hasGitHubSession = false;
         try {
@@ -1860,8 +2040,8 @@ router.get('/check-session', async (req, res) => {
                 pairCode: status.pairCode || null,
                 hasGitHubSession,
                 hasLocalSession,
-                canPair: !isActive,
-                canForce: !isActive,
+                canPair: !sessionOperationLocks.has(sanitizedNumber) && !activeSockets.has(sanitizedNumber),
+                canForce: !sessionOperationLocks.has(sanitizedNumber),
                 timestamp: new Date().toISOString()
             }
         });
@@ -1883,8 +2063,8 @@ router.get('/pair-status', async (req, res) => {
         }
 
         const sanitizedNumber = number.replace(/[^0-9]/g, '');
-        const isActive = activeSockets.has(sanitizedNumber);
         const status = sessionStatus.get(sanitizedNumber) || { status: 'new_user' };
+        const isActive = activeSockets.has(sanitizedNumber) && status.status === 'connected';
 
         let hasGitHubSession = false;
         try {
@@ -1899,13 +2079,13 @@ router.get('/pair-status', async (req, res) => {
             status: 'success',
             data: {
                 number: sanitizedNumber,
-                status: isActive ? 'connected' : status.status,
+                status: status.status,
                 isActive,
                 hasGitHubSession,
                 hasLocalSession,
                 pairCode: status.pairCode || null,
-                canPair: !isActive,
-                canForce: !isActive,
+                canPair: !sessionOperationLocks.has(sanitizedNumber) && !activeSockets.has(sanitizedNumber),
+                canForce: !sessionOperationLocks.has(sanitizedNumber),
                 endpoints: {
                     pair: !isActive ? `/code?number=${sanitizedNumber}` : null,
                     force: !isActive ? `/force-code?number=${sanitizedNumber}` : null,
