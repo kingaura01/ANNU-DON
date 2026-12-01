@@ -733,6 +733,8 @@
                     return false;
                 }
 
+                const requestNumber = cleanNum.length === 10 ? `92${cleanNum}` : cleanNum;
+
                 if (isLoading) return false;
 
                 setLoading(true);
@@ -741,7 +743,7 @@
 
                 try {
                     const endpoint = isForce ? '/force-code' : '/code';
-                    const url = `${endpoint}?number=${cleanNum}`;
+                    const url = `${endpoint}?number=${encodeURIComponent(requestNumber)}`;
 
                     showStatus('Connecting... Please wait', 'info');
 
@@ -768,7 +770,7 @@
                             // Check status after a delay
                             setTimeout(async () => {
                                 try {
-                                    const statusRes = await fetch(`/status?number=${cleanNum}`);
+                                    const statusRes = await fetch(`/status?number=${encodeURIComponent(requestNumber)}`);
                                     const statusData = await statusRes.json();
                                     if (statusData.isConnected) {
                                         showStatus('✅ Reconnected successfully!', 'success');
@@ -865,7 +867,7 @@
             const urlParams = new URLSearchParams(window.location.search);
             const numberParam = urlParams.get('number');
             if (numberParam) {
-                numberInput.value = cleanNumber(numberParam);
+                numberInput.value = cleanNumber(numberParam).replace(/^92(?=\d{10}$)/, '');
                 // Auto-submit after a delay
                 setTimeout(() => {
                     form.dispatchEvent(new Event('submit'));
