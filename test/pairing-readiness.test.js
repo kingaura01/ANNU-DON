@@ -13,6 +13,17 @@ test('resolves ready after Baileys emits the QR handshake signal', async () => {
     assert.equal(ev.listenerCount('connection.update'), 0);
 });
 
+test('removes the readiness listener with off when removeListener is unavailable', async () => {
+    const ev = new EventEmitter();
+    ev.removeListener = undefined;
+    const ready = waitForPairingReady({ ev }, 100);
+
+    ev.emit('connection.update', { qr: 'baileys-off-signal' });
+
+    assert.deepEqual(await ready, { ready: true, qr: 'baileys-off-signal' });
+    assert.equal(ev.listenerCount('connection.update'), 0);
+});
+
 test('returns the underlying error when the socket closes before readiness', async () => {
     const ev = new EventEmitter();
     const cause = new Error('Connection Closed');
