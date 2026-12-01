@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node index.js",
-    "check": "find . -type f -name '*.js' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check"
+    "check": "find . -type f -name '*.js' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check",
+    "test": "node --test"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",

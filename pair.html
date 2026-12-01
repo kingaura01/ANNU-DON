@@ -860,6 +860,7 @@ h1:last-of-type {
     </div>
     <span class="hint"><i class="fas fa-info-circle"></i> Enter your number with country code: 923235605702</span>
     <div class="security-note"><i class="fas fa-shield-halved"></i> Your pairing session is handled securely</div>
+    <span class="hint"><i class="fas fa-circle-info"></i> When a code appears, enter it right away in WhatsApp: Settings → Linked Devices → Link a device → Link with phone number instead. Do not use the QR scanner.</span>
 
     <!-- ─── BUTTONS ─── -->
     <div class="btn-group">
@@ -1141,7 +1142,7 @@ async function getCode() {
 
         if (data.code) {
             showResult(data.code, 'success', true);
-            showToast('✅ Code generated! Copy it now.', 'success');
+            showToast('Enter the code right away in WhatsApp > Linked Devices > Link with phone number instead.', 'success');
         } else if (data.status === 'already_connected') {
             showResult('✅ This number is linked to the bot. Use FORCE PAIRING only if you want to remove that session and create a fresh code.', 'warning');
         } else if (data.status === 'connection_in_progress') {
@@ -1188,7 +1189,7 @@ async function forcePair() {
         const pairCode = data.code || data.data?.code;
         if (res.ok && data.status === 'success' && pairCode) {
             showResult(pairCode, 'success', true);
-            showToast('✅ Force pairing successful! Copy code.', 'success');
+            showToast('Enter the code right away in WhatsApp > Linked Devices > Link with phone number instead.', 'success');
         } else {
             showResult([data.message, data.error].filter(Boolean).join(': ') || '❌ Force Pairing Failed', 'error');
             showToast('❌ Force pairing failed', 'error');

@@ -76,6 +76,7 @@ const FileType = require('file-type');
 const axios = require('axios');
 const moment = require('moment-timezone');
 const chalk = require('chalk');
+const { waitForPairingReady } = require('./lib/pairing-readiness');
 
 // ========== IMPORT 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 FEATURES ==========
 const GroupEvents = require('./lib/groupevents');
@@ -319,30 +320,6 @@ async function closeSocketAndWait(socket, timeoutMs = 3000) {
         }
     });
     socket.ev?.removeAllListeners();
-}
-
-function waitForPairingReady(socket, timeoutMs = 30000) {
-    return new Promise(resolve => {
-        let settled = false;
-        let timer;
-        const finish = result => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            socket.ev?.removeListener('connection.update', onUpdate);
-            resolve(result);
-        };
-        const onUpdate = update => {
-            if (update?.qr) {
-                finish({ ready: true, qr: update.qr });
-            } else if (update?.connection === 'close') {
-                finish({ ready: false, error: update.lastDisconnect?.error || new Error('Socket closed before WhatsApp pairing became ready') });
-            }
-        };
-
-        socket.ev?.on('connection.update', onUpdate);
-        timer = setTimeout(() => finish({ ready: false, error: new Error('Timed out waiting for WhatsApp pairing readiness') }), timeoutMs);
-    });
 }
 
 // ========== SPAM PREVENTION ==========
@@ -823,7 +800,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
         });
         store.bind(conn.ev);
         conn.ev.on('connection.update', update => {
-            if (!update.qr || activeSockets.get(sanitizedNumber) !== conn) return;
+            if (pairingMethod !== 'qr' || !update.qr || activeSockets.get(sanitizedNumber) !== conn) return;
             const current = sessionStatus.get(sanitizedNumber) || {};
             sessionStatus.set(sanitizedNumber, {
                 ...current,
@@ -834,7 +811,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                 lastActive: Date.now()
             });
         });
-        const pairingReady = (!state.creds.registered && pairingMethod === 'qr') ? waitForPairingReady(conn) : null;
+        const pairingReady = state.creds.registered ? null : waitForPairingReady(conn, 45000);
 
         setupCallHandlers(conn, number);
         setupAutoRestart(conn, number);
@@ -877,11 +854,11 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
         if (!conn.authState.creds.registered) {
             waqarLog(`🔐 Starting NEW pairing process for ${sanitizedNumber}`, 'info');
             try {
+                const readiness = await pairingReady;
+                if (!readiness?.ready) {
+                    throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
+                }
                 if (pairingMethod === 'qr') {
-                    const readiness = await pairingReady;
-                    if (!readiness?.ready) {
-                        throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
-                    }
                     const current = sessionStatus.get(sanitizedNumber) || {};
                     if (current.status === 'connected') {
                         if (res && !res.headersSent) res.json({ status: 'already_connected', message: 'Number is already connected' });
@@ -899,8 +876,6 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                         if (res && !res.headersSent) res.set('Cache-Control', 'no-store').json({ status: 'qr_ready', qr });
                     }
                 } else {
-                    // Preserve the ZIP's previously working pairing flow: let the socket initialize briefly, then request the code.
-                    await delay(3000);
                     const code = await conn.requestPairingCode(sanitizedNumber);
                     waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
                     sessionStatus.set(sanitizedNumber, {
@@ -1873,6 +1848,7 @@ router.get('/force-code', async (req, res) => {
             getMessage: async () => ({}),
         });
 
+        const pairingReady = waitForPairingReady(conn, 45000);
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
         sessionStatus.set(sanitizedNumber, { status: 'pairing', lastActive: Date.now(), pairCode: null });
@@ -1916,60 +1892,27 @@ router.get('/force-code', async (req, res) => {
             }
         });
 
-        // Match the older ZIP flow used by this bot before requesting a pairing code.
-        await delay(2000);
+        const readiness = await pairingReady;
+        if (!readiness?.ready) {
+            throw new Error(`WhatsApp did not become ready for force pairing: ${readiness?.error?.message || 'unknown connection error'}`);
+        }
 
         // ============================================
         // STEP 5: GET PAIRING CODE
         // ============================================
 
-        let code = null;
-        let attempts = 0;
-        const maxAttempts = 3;
+        waqarLog(`Requesting one pairing code for ${sanitizedNumber} after socket readiness.`, 'info');
+        const code = await conn.requestPairingCode(sanitizedNumber);
+        if (!code) throw new Error('WhatsApp did not return a pairing code.');
+        waqarLog(`✅ Pairing code request sent for ${sanitizedNumber}`, 'success');
 
-        while (attempts < maxAttempts && !code) {
-            try {
-                attempts++;
-                waqarLog(`🔄 Attempt ${attempts} to get pairing code for ${sanitizedNumber}`, 'info');
-                code = await conn.requestPairingCode(sanitizedNumber);
-                waqarLog(`✅ Pairing code received: ${code}`, 'success');
-                
-                // Save code in session status
-                sessionStatus.set(sanitizedNumber, { 
-                    status: 'awaiting_pairing',
-                    lastActive: Date.now(),
-                    pairCode: code 
-                });
-                
-            } catch (error) {
-                waqarLog(`❌ Attempt ${attempts} failed: ${error.message}`, 'error');
-                if (attempts < maxAttempts) {
-                    await delay(3000);
-                }
-            }
-        }
-
-        if (!code) {
-            try {
-                await closeSocketAndWait(conn);
-            } catch (e) {}
-            await waitForSessionPersistence(sanitizedNumber);
-            if (activeSockets.get(sanitizedNumber) === conn) {
-                activeSockets.delete(sanitizedNumber);
-                socketCreationTime.delete(sanitizedNumber);
-                sessionStatus.set(sanitizedNumber, { status: 'pairing_failed', lastActive: Date.now() });
-            }
-            if (conn.authState?.creds?.registered !== true) {
-                await fs.remove(sessionPath).catch(() => {});
-                await deleteSessionFromGitHub(sanitizedNumber);
-            }
-            
-            return res.status(500).json({
-                status: 'error',
-                message: 'Failed to get pairing code after multiple attempts',
-                error: 'Please try again or use /code?number=XXXXX for normal pairing'
-            });
-        }
+        // requestPairingCode updates the unregistered credentials; keep the one code
+        // associated with this socket rather than retrying and invalidating it.
+        sessionStatus.set(sanitizedNumber, {
+            status: 'awaiting_pairing',
+            lastActive: Date.now(),
+            pairCode: code
+        });
 
         // ============================================
         // STEP 6: DON'T CLOSE CONNECTION - LET IT CONNECT
@@ -1996,12 +1939,12 @@ router.get('/force-code', async (req, res) => {
 
         return res.json({
             status: 'success',
-            message: 'Force pairing completed successfully!',
+            message: 'Pairing code generated. Enter it promptly in WhatsApp under Linked Devices.',
             data: {
                 number: sanitizedNumber,
                 code: code,
                 status: 'force_paired',
-                instructions: 'Use this 8-digit code to pair your WhatsApp with the bot.',
+                instructions: 'In WhatsApp, open Settings > Linked Devices > Link a device > Link with phone number instead, then enter this 8-character code promptly. Do not use the QR scanner.',
                 autoConnect: 'Bot is connecting... Check /status',
                 timestamp: new Date().toISOString(),
                 checkStatus: `/status?number=${sanitizedNumber}`
