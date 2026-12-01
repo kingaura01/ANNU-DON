@@ -834,7 +834,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                 lastActive: Date.now()
             });
         });
-        const pairingReady = state.creds.registered ? null : waitForPairingReady(conn);
+        const pairingReady = (!state.creds.registered && pairingMethod === 'qr') ? waitForPairingReady(conn) : null;
 
         setupCallHandlers(conn, number);
         setupAutoRestart(conn, number);
@@ -877,11 +877,11 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
         if (!conn.authState.creds.registered) {
             waqarLog(`🔐 Starting NEW pairing process for ${sanitizedNumber}`, 'info');
             try {
-                const readiness = await pairingReady;
-                if (!readiness?.ready) {
-                    throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
-                }
                 if (pairingMethod === 'qr') {
+                    const readiness = await pairingReady;
+                    if (!readiness?.ready) {
+                        throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
+                    }
                     const current = sessionStatus.get(sanitizedNumber) || {};
                     if (current.status === 'connected') {
                         if (res && !res.headersSent) res.json({ status: 'already_connected', message: 'Number is already connected' });
@@ -899,6 +899,8 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                         if (res && !res.headersSent) res.set('Cache-Control', 'no-store').json({ status: 'qr_ready', qr });
                     }
                 } else {
+                    // Preserve the ZIP's previously working pairing flow: let the socket initialize briefly, then request the code.
+                    await delay(3000);
                     const code = await conn.requestPairingCode(sanitizedNumber);
                     waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
                     sessionStatus.set(sanitizedNumber, {
@@ -1076,13 +1078,13 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                     download: async () => {
                         try {
                             if (!repliedData) return null;
-                            // baileys requires 'imageMessage' not 'image'
+                            // Baileys v7 expects short media types, not message wrapper property names.
                             const mtypeMap = {
-                                image: 'imageMessage',
-                                video: 'videoMessage',
-                                audio: 'audioMessage',
-                                sticker: 'stickerMessage',
-                                document: 'documentMessage'
+                                image: 'image',
+                                video: 'video',
+                                audio: 'audio',
+                                sticker: 'sticker',
+                                document: 'document'
                             };
                             const baileysMtype = mtypeMap[repliedType];
                             if (!baileysMtype) return null;
@@ -1871,7 +1873,6 @@ router.get('/force-code', async (req, res) => {
             getMessage: async () => ({}),
         });
 
-        const pairingReady = waitForPairingReady(conn);
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
         sessionStatus.set(sanitizedNumber, { status: 'pairing', lastActive: Date.now(), pairCode: null });
@@ -1915,10 +1916,8 @@ router.get('/force-code', async (req, res) => {
             }
         });
 
-        const readiness = await pairingReady;
-        if (!readiness?.ready) {
-            throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
-        }
+        // Match the older ZIP flow used by this bot before requesting a pairing code.
+        await delay(2000);
 
         // ============================================
         // STEP 5: GET PAIRING CODE
