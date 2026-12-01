@@ -1137,7 +1137,17 @@ async function getCode() {
         }
 
         // ── Normal Pair ──
-        const res = await fetch(`/code?number=${num}`);
+        const codeRequestController = new AbortController();
+        const codeRequestTimer = setTimeout(() => codeRequestController.abort(), 70000);
+        let res;
+        try {
+            res = await fetch(`/code?number=${num}`, {
+                cache: 'no-store',
+                signal: codeRequestController.signal
+            });
+        } finally {
+            clearTimeout(codeRequestTimer);
+        }
         const data = await res.json();
 
         if (data.code) {
@@ -1152,8 +1162,13 @@ async function getCode() {
             showToast('❌ Pairing failed', 'error');
         }
     } catch (e) {
-        showResult('❌ Server Error. Try Force Pair', 'error');
-        showToast('❌ Server connection failed', 'error');
+        if (e.name === 'AbortError') {
+            showResult('Pairing timed out. No code was issued; wait for the server to release this attempt before trying again.', 'warning');
+            updateStatus('Pairing request timed out');
+        } else {
+            showResult('❌ Server Error. Try Force Pair', 'error');
+            showToast('❌ Server connection failed', 'error');
+        }
     }
 
     setLoading(false);

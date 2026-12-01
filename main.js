@@ -76,7 +76,7 @@ const FileType = require('file-type');
 const axios = require('axios');
 const moment = require('moment-timezone');
 const chalk = require('chalk');
-const { waitForPairingReady } = require('./lib/pairing-readiness');
+const { waitForPairingReady, withTimeout } = require('./lib/pairing-readiness');
 
 // ========== IMPORT 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 FEATURES ==========
 const GroupEvents = require('./lib/groupevents');
@@ -876,7 +876,11 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                         if (res && !res.headersSent) res.set('Cache-Control', 'no-store').json({ status: 'qr_ready', qr });
                     }
                 } else {
-                    const code = await conn.requestPairingCode(sanitizedNumber);
+                    const code = await withTimeout(
+                        conn.requestPairingCode(sanitizedNumber),
+                        15000,
+                        'Timed out waiting for WhatsApp pairing-code request to finish'
+                    );
                     waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
                     sessionStatus.set(sanitizedNumber, {
                         status: 'awaiting_pairing',
@@ -889,9 +893,6 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                 }
             } catch (error) {
                 waqarLog(`Failed to request pairing code: ${error.message}`, 'error');
-                if (res && !res.headersSent) {
-                    res.status(500).send({ error: 'Failed to get pairing code', status: 'error', message: error.message });
-                }
                 throw error;
             }
         } else {
@@ -1441,7 +1442,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                 await deleteSessionFromGitHub(sanitizedNumber);
             }
         }
-        if (res && !res.headersSent) return res.status(500).json({ status: 'error', message: 'Pairing attempt failed; saved credentials were preserved.', details: err.message });
+        if (res && !res.headersSent) return res.status(500).json({ status: 'error', message: 'Pairing attempt failed; check status before retrying.', details: err.message });
     } finally {
         releaseSessionOperation(sanitizedNumber, operation);
     }
@@ -1902,7 +1903,11 @@ router.get('/force-code', async (req, res) => {
         // ============================================
 
         waqarLog(`Requesting one pairing code for ${sanitizedNumber} after socket readiness.`, 'info');
-        const code = await conn.requestPairingCode(sanitizedNumber);
+        const code = await withTimeout(
+            conn.requestPairingCode(sanitizedNumber),
+            15000,
+            'Timed out waiting for WhatsApp pairing-code request to finish'
+        );
         if (!code) throw new Error('WhatsApp did not return a pairing code.');
         waqarLog(`✅ Pairing code request sent for ${sanitizedNumber}`, 'success');
 

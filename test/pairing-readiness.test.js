@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { waitForPairingReady } = require('../lib/pairing-readiness');
+const { waitForPairingReady, withTimeout } = require('../lib/pairing-readiness');
 
 test('resolves ready after Baileys emits the QR handshake signal', async () => {
     const ev = new EventEmitter();
@@ -36,4 +36,15 @@ test('returns a clear timeout error when no readiness event arrives', async () =
     assert.equal(result.ready, false);
     assert.match(result.error.message, /Timed out waiting for WhatsApp pairing readiness/);
     assert.equal(ev.listenerCount('connection.update'), 0);
+});
+
+test('returns a pairing code when the request finishes before its deadline', async () => {
+    assert.equal(await withTimeout(Promise.resolve('ABCD1234'), 100), 'ABCD1234');
+});
+
+test('rejects a pairing-code request that remains pending past its deadline', async () => {
+    await assert.rejects(
+        withTimeout(new Promise(() => {}), 5, 'Timed out waiting for WhatsApp pairing code'),
+        /Timed out waiting for WhatsApp pairing code/
+    );
 });
