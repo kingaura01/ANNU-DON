@@ -22,6 +22,7 @@ const {
 const config = require('./settings');
 const { sms } = require('./lib/msg');
 const events = require('./waqar');
+const QRCode = require('qrcode');
 
 // ========== GITHUB SESSION MANAGER ==========
 const {
@@ -333,7 +334,7 @@ function waitForPairingReady(socket, timeoutMs = 30000) {
         };
         const onUpdate = update => {
             if (update?.qr) {
-                finish({ ready: true });
+                finish({ ready: true, qr: update.qr });
             } else if (update?.connection === 'close') {
                 finish({ ready: false, error: update.lastDisconnect?.error || new Error('Socket closed before WhatsApp pairing became ready') });
             }
@@ -725,7 +726,7 @@ const WA_VERSION_READY = (async () => {
 // 🔥 MAIN PAIR FUNCTION
 // ============================================
 
-async function waqarPair(number, res = null) {
+async function waqarPair(number, res = null, pairingMethod = 'code') {
     const sanitizedNumber = String(number || '').replace(/[^0-9]/g, '');
     const operation = Symbol('pair');
     let conn = null;
@@ -738,10 +739,15 @@ async function waqarPair(number, res = null) {
 
     const existingSocket = activeSockets.get(sanitizedNumber);
     if (existingSocket) {
-        const currentState = sessionStatus.get(sanitizedNumber)?.status;
+        const currentSession = sessionStatus.get(sanitizedNumber) || {};
+        const currentState = currentSession.status;
         if (currentState === 'connected') {
             if (res && !res.headersSent) return res.json({ status: 'already_connected', message: 'Number is already connected' });
             return;
+        }
+        if (pairingMethod === 'qr' && currentSession.qr && currentSession.qrIssuedAt && Date.now() - currentSession.qrIssuedAt <= 60000) {
+            const qr = await QRCode.toDataURL(currentSession.qr, { width: 320, margin: 2, errorCorrectionLevel: 'M' });
+            if (res && !res.headersSent) return res.set('Cache-Control', 'no-store').json({ status: 'qr_ready', qr });
         }
         if (res && !res.headersSent) return res.status(409).json({ status: 'connection_in_progress', message: 'A pairing or reconnect attempt is already in progress.' });
         return;
@@ -811,9 +817,23 @@ async function waqarPair(number, res = null) {
         sessionStatus.set(sanitizedNumber, {
             status: state.creds.registered ? 'reconnecting' : 'pairing',
             lastActive: Date.now(),
-            pairCode: null
+            pairCode: null,
+            qr: null,
+            qrIssuedAt: null
         });
         store.bind(conn.ev);
+        conn.ev.on('connection.update', update => {
+            if (!update.qr || activeSockets.get(sanitizedNumber) !== conn) return;
+            const current = sessionStatus.get(sanitizedNumber) || {};
+            sessionStatus.set(sanitizedNumber, {
+                ...current,
+                status: 'awaiting_qr',
+                qr: update.qr,
+                qrIssuedAt: Date.now(),
+                pairCode: null,
+                lastActive: Date.now()
+            });
+        });
         const pairingReady = state.creds.registered ? null : waitForPairingReady(conn);
 
         setupCallHandlers(conn, number);
@@ -861,15 +881,34 @@ async function waqarPair(number, res = null) {
                 if (!readiness?.ready) {
                     throw new Error(`WhatsApp did not become ready for pairing: ${readiness?.error?.message || 'unknown connection error'}`);
                 }
-                const code = await conn.requestPairingCode(sanitizedNumber);
-                waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
-                sessionStatus.set(sanitizedNumber, { 
-                    status: 'awaiting_pairing',
-                    lastActive: Date.now(),
-                    pairCode: code 
-                });
-                if (res && !res.headersSent) {
-                    res.send({ code, status: 'new_pairing' });
+                if (pairingMethod === 'qr') {
+                    const current = sessionStatus.get(sanitizedNumber) || {};
+                    if (current.status === 'connected') {
+                        if (res && !res.headersSent) res.json({ status: 'already_connected', message: 'Number is already connected' });
+                    } else {
+                        const qrPayload = current.qr || readiness.qr;
+                        const qr = await QRCode.toDataURL(qrPayload, { width: 320, margin: 2, errorCorrectionLevel: 'M' });
+                        sessionStatus.set(sanitizedNumber, {
+                        ...current,
+                        status: 'awaiting_qr',
+                        lastActive: Date.now(),
+                        qr: qrPayload,
+                        qrIssuedAt: current.qrIssuedAt || Date.now(),
+                        pairCode: null
+                        });
+                        if (res && !res.headersSent) res.set('Cache-Control', 'no-store').json({ status: 'qr_ready', qr });
+                    }
+                } else {
+                    const code = await conn.requestPairingCode(sanitizedNumber);
+                    waqarLog(`Pairing code generated for ${sanitizedNumber}; waiting for WhatsApp device confirmation.`, 'success');
+                    sessionStatus.set(sanitizedNumber, {
+                        status: 'awaiting_pairing',
+                        lastActive: Date.now(),
+                        pairCode: code,
+                        qr: null,
+                        qrIssuedAt: null
+                    });
+                    if (res && !res.headersSent) res.send({ code, status: 'new_pairing' });
                 }
             } catch (error) {
                 waqarLog(`Failed to request pairing code: ${error.message}`, 'error');
@@ -923,7 +962,9 @@ async function waqarPair(number, res = null) {
                 sessionStatus.set(sanitizedNumber, { 
                     status: 'connected', 
                     lastActive: Date.now(),
-                    pairCode: sessionStatus.get(sanitizedNumber)?.pairCode || null
+                    pairCode: sessionStatus.get(sanitizedNumber)?.pairCode || null,
+                    qr: null,
+                    qrIssuedAt: null
                 });
                 
                 const userJid = jidNormalizedUser(conn.user.id);
@@ -1591,6 +1632,29 @@ router.get('/', (req, res) => res.sendFile(path.join(__dirname, 'pair.html')));
 router.get('/code', async (req, res) => {
     if (!req.query.number) return res.json({ error: 'Number required' });
     await waqarPair(req.query.number, res);
+});
+
+router.get('/qr-code', async (req, res) => {
+    if (!req.query.number) return res.status(400).json({ status: 'error', message: 'Number required' });
+    res.set('Cache-Control', 'no-store');
+    await waqarPair(req.query.number, res, 'qr');
+});
+
+router.get('/qr-status', async (req, res) => {
+    const number = String(req.query.number || '').replace(/[^0-9]/g, '');
+    if (number.length < 5) return res.status(400).json({ status: 'error', message: 'A valid full phone number is required.' });
+    res.set('Cache-Control', 'no-store');
+    const current = sessionStatus.get(number) || {};
+    if (current.status === 'connected') return res.json({ status: 'connected' });
+    if (!current.qr || !current.qrIssuedAt || Date.now() - current.qrIssuedAt > 60000) {
+        return res.json({ status: current.qr ? 'expired' : (current.status || 'waiting'), message: 'QR is not available or has expired. Wait for a fresh QR or request one again.' });
+    }
+    try {
+        const qr = await QRCode.toDataURL(current.qr, { width: 320, margin: 2, errorCorrectionLevel: 'M' });
+        return res.json({ status: 'awaiting_qr', qr });
+    } catch (error) {
+        return res.status(500).json({ status: 'error', message: 'Could not render QR code.' });
+    }
 });
 
 router.get('/status', async (req, res) => {

@@ -867,6 +867,10 @@ h1:last-of-type {
             <span class="btn-inner"><i class="fas fa-link"></i> GET PAIR CODE</span>
         </button>
 
+        <button class="rgb-btn" onclick="getQR()" id="qrBtn">
+            <span class="btn-inner"><i class="fas fa-qrcode"></i> PAIR WITH QR</span>
+        </button>
+
         <button class="force-btn" onclick="forcePair()" id="forceBtn">
             <span class="btn-inner"><i class="fas fa-bolt"></i> FORCE PAIRING</span>
         </button>
@@ -880,6 +884,7 @@ h1:last-of-type {
     <div class="result-box" id="borderBox">
         <div class="result-inner" id="resultInner">
             <div id="codeBox">----</div>
+            <img id="qrImage" alt="WhatsApp linking QR code" style="display:none;width:min(100%,280px);height:auto;background:#fff;padding:10px;border-radius:12px;margin:8px auto;">
             <button class="copy-btn" id="copyBtn" style="display:none;" onclick="copyCode()">
                 <i class="fas fa-copy"></i> Copy Code
             </button>
@@ -919,6 +924,7 @@ h1:last-of-type {
 let isLoading = false;
 let currentNumber = '';
 let currentCode = '';
+let qrPollTimer = null;
 
 // ─── PARTICLES ───
 function createParticles() {
@@ -956,9 +962,10 @@ function showResult(text, type = 'info', isCode = false) {
     const borderBox = document.getElementById('borderBox');
     const codeBox = document.getElementById('codeBox');
     const copyBtn = document.getElementById('copyBtn');
-    const resultInner = document.getElementById('resultInner');
+    const qrImage = document.getElementById('qrImage');
 
     borderBox.classList.add('show');
+    qrImage.style.display = 'none';
     codeBox.className = 'result-' + type;
     
     if (isCode) {
@@ -1005,12 +1012,78 @@ function copyCode() {
 // ─── SET LOADING STATE ───
 function setLoading(loading) {
     isLoading = loading;
-    const btns = ['pairBtn', 'forceBtn', 'dcBtn'];
+    const btns = ['pairBtn', 'qrBtn', 'forceBtn', 'dcBtn'];
     btns.forEach(id => {
         const btn = document.getElementById(id);
         btn.disabled = loading;
         btn.style.opacity = loading ? '0.5' : '1';
     });
+}
+
+// ============================================
+// 📷 QR PAIR (alternate to pairing code)
+// ============================================
+async function getQR() {
+    const num = document.getElementById('number').value.replace(/[^0-9]/g, '');
+    if (num.length < 5) {
+        showResult('Enter the WhatsApp number with country code first.', 'error');
+        return;
+    }
+    if (isLoading) return;
+    if (qrPollTimer) clearInterval(qrPollTimer);
+    setLoading(true);
+    currentNumber = num;
+    showResult('Creating a secure QR code…', 'info');
+    try {
+        const response = await fetch(`/qr-code?number=${encodeURIComponent(num)}`, { cache: 'no-store' });
+        const data = await response.json();
+        if (data.status === 'qr_ready' && data.qr) {
+            showQR(data.qr);
+            updateStatus('QR ready — scan from WhatsApp linked devices');
+            showToast('Open WhatsApp > Linked devices > Link a device, then scan.', 'info');
+            qrPollTimer = setInterval(() => refreshQRStatus(num), 5000);
+        } else if (data.status === 'already_connected' || data.status === 'reconnecting') {
+            showResult('This number already has a session. Check status or disconnect it before pairing again.', 'warning');
+        } else {
+            showResult(data.message || data.error || 'QR could not be created. If another pairing is in progress, wait for it to finish.', 'error');
+        }
+    } catch (error) {
+        showResult('Server error while creating QR. Please try again.', 'error');
+    }
+    setLoading(false);
+}
+
+function showQR(dataUrl) {
+    const qrImage = document.getElementById('qrImage');
+    document.getElementById('codeBox').innerText = 'Scan using WhatsApp → Linked devices → Link a device';
+    document.getElementById('codeBox').className = 'result-info';
+    document.getElementById('copyBtn').style.display = 'none';
+    qrImage.src = dataUrl;
+    qrImage.style.display = 'block';
+    document.getElementById('borderBox').classList.add('show');
+}
+
+async function refreshQRStatus(num) {
+    try {
+        const response = await fetch(`/qr-status?number=${encodeURIComponent(num)}`, { cache: 'no-store' });
+        const data = await response.json();
+        if (data.status === 'connected') {
+            clearInterval(qrPollTimer);
+            qrPollTimer = null;
+            document.getElementById('qrImage').style.display = 'none';
+            showResult('WhatsApp connected successfully. The QR code is no longer valid.', 'success');
+            updateStatus('WhatsApp connected');
+        } else if (data.status === 'awaiting_qr' && data.qr) {
+            showQR(data.qr);
+        } else if (data.status === 'expired' || data.status === 'reconnect_failed') {
+            clearInterval(qrPollTimer);
+            qrPollTimer = null;
+            document.getElementById('qrImage').style.display = 'none';
+            showResult('QR session expired or closed. Tap PAIR WITH QR to start a new attempt.', 'warning');
+        }
+    } catch (error) {
+        // Keep polling briefly through a transient network error.
+    }
 }
 
 // ============================================

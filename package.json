@@ -34,6 +34,7 @@
     "node-id3": "^0.2.9",
     "node-telegram-bot-api": "^0.66.0",
     "pino": "^8.17.0",
+    "qrcode": "^1.5.4",
     "ruhend-scraper": "9.0.1",
     "sharp": "^0.32.6",
     "wa-sticker-formatter": "^4.4.4",
