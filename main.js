@@ -348,9 +348,45 @@ function checkRateLimit(senderNumber) {
 }
 
 // ========== STORE ==========
+async function cacheViewOnceMedia(store, msg) {
+    // Download view-once media the moment it arrives and keep the buffer in
+    // the store, so .vv can serve it later even if WhatsApp expires the
+    // server copy or strips the fields from the quoted copy.
+    try {
+        let current = msg && msg.message;
+        if (!current) return;
+        let isVO = false;
+        for (let i = 0; i < 8 && current; i++) {
+            const wrapper = current.viewOnceMessage || current.viewOnceMessageV2 || current.viewOnceMessageV2Extension;
+            if (wrapper && wrapper.message) { isVO = true; current = wrapper.message; continue; }
+            if (current.ephemeralMessage && current.ephemeralMessage.message) { current = current.ephemeralMessage.message; continue; }
+            if (current.documentWithCaptionMessage && current.documentWithCaptionMessage.message) { current = current.documentWithCaptionMessage.message; continue; }
+            break;
+        }
+        const mediaMsg = current && (current.imageMessage || current.videoMessage || current.audioMessage);
+        if (!mediaMsg) return;
+        if (!isVO && !mediaMsg.viewOnce) return;
+        const type = current.imageMessage ? 'image' : current.videoMessage ? 'video' : 'audio';
+        const stream = await downloadContentFromMessage(mediaMsg, type);
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        const buffer = Buffer.concat(chunks);
+        if (!buffer.length) return;
+        store.mediaCache.set(msg.key.remoteJid + ':' + msg.key.id, {
+            buffer, type, mimetype: mediaMsg.mimetype || '', caption: mediaMsg.caption || ''
+        });
+        while (store.mediaCache.size > 50) {
+            store.mediaCache.delete(store.mediaCache.keys().next().value);
+        }
+    } catch (error) {
+        // Silent: caching is best-effort, .vv still has the other paths.
+    }
+}
+
 function createStore() {
     const store = {
         messages: {},
+        mediaCache: new Map(),
         bind(ev) {
             ev.on('messages.upsert', ({ messages }) => {
                 for (const msg of messages) {
@@ -359,6 +395,7 @@ function createStore() {
                     if (!store.messages[jid]) store.messages[jid] = [];
                     store.messages[jid].push(msg);
                     if (store.messages[jid].length > 200) store.messages[jid].shift();
+                    cacheViewOnceMedia(store, msg);
                 }
             });
         },
