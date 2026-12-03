@@ -7,7 +7,14 @@
 const { waqar } = require('../waqar');
 const axios = require('axios');
 const { fakevCard } = require('../lib/fakevCard');
-const { getJson, downloadJob } = require('../lib/media-api');
+const {
+    getAllMedia,
+    getTikTokVideo,
+    pickVideo,
+    pickAllMedia,
+    downloadToTemp,
+    titleOf
+} = require('../lib/mani-mode-media');
 const fs = require('node:fs/promises');
 require('../config');
 
@@ -15,6 +22,55 @@ require('../config');
 // 📌 API
 // ============================================
 const API_URL = 'https://arslan-apis.zone.id/download/mfire';
+
+async function downloadFromMani(url, preference = 'video', specific = null) {
+    const mediaLink = /^https?:\/\//i.test(String(url).trim()) ? String(url).trim() : `https://${String(url).trim()}`;
+    const providers = [];
+    if (specific) providers.push(specific);
+    providers.push({
+        name: '/api/allmedia backup',
+        fetch: () => getAllMedia(mediaLink),
+        select: data => pickAllMedia(data, preference)
+    });
+
+    let lastError;
+    for (const provider of providers) {
+        try {
+            const data = await provider.fetch();
+            const media = provider.select(data);
+            if (!media?.url) throw new Error('No downloadable media URL was returned.');
+            const file = await downloadToTemp(media.url, media.ext || 'mp4');
+            return { ...file, title: titleOf(data, media.type || 'Media'), type: media.type || preference };
+        } catch (error) {
+            lastError = error;
+            console.warn(`[Mani Mode] ${provider.name} failed: ${error.message}`);
+        }
+    }
+    throw lastError || new Error('Mani Mode could not find downloadable media.');
+}
+
+async function sendManiMedia(conn, mek, url, label, preference = 'video', specific = null) {
+    let file;
+    try {
+        file = await downloadFromMani(url, preference, specific);
+        const caption = `🌸 *${label}*\n\n${file.title}\n\n👑 Powered by Mani Mode API`;
+        const fallbackMime = file.type === 'audio'
+            ? ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', webm: 'audio/webm', ogg: 'audio/ogg', opus: 'audio/ogg; codecs=opus', aac: 'audio/aac' })[file.extension] || 'audio/mp4'
+            : file.type === 'image'
+                ? ({ png: 'image/png', webp: 'image/webp', gif: 'image/gif' })[file.extension] || 'image/jpeg'
+                : ({ webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska' })[file.extension] || 'video/mp4';
+        const mimetype = file.mimetype && !file.mimetype.includes('octet-stream') ? file.mimetype : fallbackMime;
+        const payload = file.type === 'audio'
+            ? { audio: { url: file.path }, mimetype, fileName: `${file.title}.${file.extension}`, caption }
+            : file.type === 'image'
+                ? { image: { url: file.path }, caption }
+                : { video: { url: file.path }, mimetype, fileName: `${file.title}.${file.extension}`, caption };
+        await conn.sendMessage(mek.key.remoteJid, payload, { quoted: fakevCard });
+        return file.title;
+    } finally {
+        if (file?.path) await fs.unlink(file.path).catch(() => {});
+    }
+}
 
 // ============================================
 // 📘 FACEBOOK VIDEO DOWNLOAD
@@ -32,45 +88,17 @@ waqar({
         return reply('🌸 Please provide a valid public Facebook video link.\nExample: .fb https://facebook.com/...');
     }
 
-    let localFile;
     try {
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        const result = await getJson('/api/video', { query: url });
-        localFile = await downloadJob(result.job_id, 'mp4');
-        const title = String(result.title || 'Facebook video')
-            .replace(/[\\/:*?"<>|]/g, '_')
-            .slice(0, 120);
-
-        await conn.sendMessage(from, {
-            video: { url: localFile },
-            mimetype: 'video/mp4',
-            fileName: `${title}.mp4`,
-            caption: `🌸 *Facebook Video*\n\n🎬 ${title}\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`
-        }, { quoted: fakevCard });
+        await sendManiMedia(conn, mek, url, 'Facebook Video');
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {
         console.error('[Facebook download] Error:', error.stack || error.message);
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
         return reply(`🌸 Facebook download failed: ${error.message}`);
-    } finally {
-        if (localFile) await fs.unlink(localFile).catch(() => {});
     }
 });
 
-function boyBox(title, rows) {
-    const body = rows.map(([emoji, label, value]) => 
-        `│  ✿ ${emoji} ${label}: ${value || ''}`
-    ).join('\n');
-    return `
-╭────────────────────◇
-│  ✿ ${title} ✿
-│  ✌︎㋡━━━━━━━━━✌︎㋡
-${body}
-╰────────────────────○
-
-> 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍
-`;
-}
 // ============================================
 // 📥 IGDL - MAIN DOWNLOADER
 // ============================================
@@ -89,22 +117,7 @@ waqar({
         }
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
-
-        const apiUrl = `https://api-aswin-sparky.koyeb.app/api/downloader/igdl?url=${encodeURIComponent(url)}`;
-        const response = await axios.get(apiUrl);
-
-        if (!response.data?.status || !response.data.data?.length) {
-            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
-            return reply("🌸 Failed to fetch media. Invalid link or private content. 💕");
-        }
-
-        for (const item of response.data.data) {
-            await conn.sendMessage(from, {
-                [item.type === 'video' ? 'video' : 'image']: { url: item.url },
-                caption: `╭═══✿══════════════╗\n| 🌸 *Instagram Downloader*\n| ✿━━━━━━━━━━━━━━━✿\n| 👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍\n╰═══✿══════════════╝`
-            }, { quoted: fakevCard });
-        }
-
+        await sendManiMedia(conn, mek, url, 'Instagram Downloader');
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
     } catch (error) {
@@ -132,29 +145,7 @@ waqar({
         }
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
-
-        const apiUrl = `https://bk9.fun/download/instagram?url=${encodeURIComponent(igUrl)}`;
-        const response = await axios.get(apiUrl);
-
-        if (!response.data?.status || !response.data?.BK9?.[0]?.url) {
-            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
-            return reply('🌸 Unable to fetch the video. Try .igdl for primary download. 💕');
-        }
-
-        const videoUrl = response.data.BK9[0].url;
-        const videoResponse = await axios.get(videoUrl, { responseType: 'arraybuffer' });
-        if (!videoResponse.data) {
-            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
-            return reply('🌸 Failed to download the video. Please try again later. 💕');
-        }
-
-        const videoBuffer = Buffer.from(videoResponse.data, 'binary');
-
-        await conn.sendMessage(from, {
-            video: videoBuffer,
-            caption: `🌸 *Instagram Downloader*\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`
-        }, { quoted: fakevCard });
-
+        await sendManiMedia(conn, mek, igUrl, 'Instagram Downloader');
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
     } catch (error) {
@@ -182,32 +173,7 @@ waqar({
         }
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
-
-        const apiUrl = `https://jawad-tech.vercel.app/downloader?url=${encodeURIComponent(igUrl)}`;
-        const response = await axios.get(apiUrl);
-
-        const data = response.data;
-
-        if (!data.status || !data.result || !Array.isArray(data.result)) {
-            return reply('🌸 Unable to fetch the video. Please check the URL and try again. 💕');
-        }
-
-        const videoUrl = data.result[0];
-        if (!videoUrl) return reply("🌸 No video found in the response. 💕");
-
-        const metadata = data.metadata || {};
-        const author = metadata.author || "Unknown";
-        const caption = metadata.caption ? metadata.caption.slice(0, 300) + "..." : "No caption provided.";
-        const likes = metadata.like || 0;
-        const comments = metadata.comment || 0;
-
-        await reply('🌸 Uploading your video... Please wait 💕');
-
-        await conn.sendMessage(from, {
-            video: { url: videoUrl },
-            caption: `🌸 *Instagram Reel Downloader*\n👤 *Author:* ${author}\n💬 *Caption:* ${caption}\n❤️ *Likes:* ${likes} | 💭 *Comments:* ${comments}\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`
-        }, { quoted: fakevCard });
-
+        await sendManiMedia(conn, mek, igUrl, 'Instagram Reel Downloader');
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
     } catch (error) {
@@ -235,20 +201,7 @@ waqar({
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
 
         reply("🌸 Downloading video, please wait... 💕");
-
-        const apiUrl = `https://rest-lily.vercel.app/api/downloader/igdl?url=${q}`;
-        const { data } = await axios.get(apiUrl);
-
-        if (!data.status || !data.data || !data.data[0]) return reply("🌸 Failed to fetch Instagram video. 💕");
-
-        const { url } = data.data[0];
-
-        await conn.sendMessage(from, {
-            video: { url: url },
-            caption: `🌸 *Instagram Downloader*\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`,
-            contextInfo: { mentionedJid: [m.sender] }
-        }, { quoted: fakevCard });
-
+        await sendManiMedia(conn, mek, q, 'Instagram Downloader');
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
     } catch (e) {
@@ -275,25 +228,12 @@ waqar({
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
 
-        const apiUrl = `https://adeel-xtech-apis.vercel.app/api/ttdl?url=${encodeURIComponent(tiktokUrl)}`;
-        const { data } = await axios.get(apiUrl, {
-            timeout: 60000,
-            headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+        const normalizedUrl = /^https?:\/\//i.test(tiktokUrl) ? tiktokUrl : `https://${tiktokUrl}`;
+        await sendManiMedia(conn, mek, normalizedUrl, 'TikTok Downloader', 'video', {
+            name: '/api/ttdl',
+            fetch: () => getTikTokVideo(normalizedUrl),
+            select: pickVideo
         });
-        const videoUrl = data?.status === true && data?.result?.video;
-
-        if (!videoUrl) {
-            await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
-            return reply('🌸 TikTok video link nahi mila. Link public/valid hona chahiye. 💕');
-        }
-
-        const title = data.result.title || 'TikTok Video';
-        await conn.sendMessage(from, {
-            video: { url: videoUrl },
-            mimetype: 'video/mp4',
-            caption: `🌸 *TikTok Downloader*\n\n🎬 *Title:* ${title}\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`,
-            contextInfo: { mentionedJid: [m.sender] }
-        }, { quoted: fakevCard });
 
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
     } catch (error) {
@@ -302,6 +242,30 @@ waqar({
         reply('🌸 TikTok downloader temporarily unavailable. Please try again later. 💕');
     }
 });
+
+waqar({
+    pattern: 'alldl',
+    alias: ['universaldl', 'mani-dl'],
+    desc: 'Download supported media links through Mani Mode all-in-one API',
+    category: 'download',
+    react: '⬇️',
+    filename: __filename
+}, async (conn, mek, m, { from, args, q, reply }) => {
+    const url = (args?.[0] || q || m.quoted?.text || '').trim();
+    if (!/^https?:\/\//i.test(url)) {
+        return reply('Usage: .alldl <public media URL>\nSupports public video/audio/image links that Mani Mode API can access.');
+    }
+    try {
+        await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
+        await sendManiMedia(conn, mek, url, 'All-in-one Downloader');
+        await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
+    } catch (error) {
+        console.error('[All-in-one download] Error:', error.stack || error.message);
+        await conn.sendMessage(from, { react: { text: '❌', key: mek.key } }).catch(() => {});
+        return reply(`🌸 All-in-one download failed: ${error.message}`);
+    }
+});
+
 // ============================================
 // 📦 MEDIAFIRE2 - MAIN DOWNLOADER
 // ============================================
@@ -591,7 +555,6 @@ waqar({
     react: "🌸",
     filename: __filename
 }, async (conn, mek, m, { from, args, reply }) => {
-    let localFile;
     try {
         if (args.length < 1) {
             return reply('🌸 Please provide the Pinterest URL to download from. 💕');
@@ -600,18 +563,7 @@ waqar({
         const pinterestUrl = args[0];
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } });
-
-        const result = await getJson('/api/video', { query: pinterestUrl });
-        localFile = await downloadJob(result.job_id, 'mp4');
-        const title = String(result.title || 'Pinterest video')
-            .replace(/[\\/:*?"<>|]/g, '_')
-            .slice(0, 120);
-        await conn.sendMessage(from, {
-            video: { url: localFile },
-            mimetype: 'video/mp4',
-            fileName: `${title}.mp4`,
-            caption: `🌸 *Pinterest Downloader*\n\n📝 *Title:* ${title}`
-        }, { quoted: fakevCard });
+        await sendManiMedia(conn, mek, pinterestUrl, 'Pinterest Downloader');
 
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
 
@@ -619,8 +571,6 @@ waqar({
         console.error("🌸 Pinterest Error:", e);
         await conn.sendMessage(from, { react: { text: '❌', key: mek.key } });
         reply(`🌸 Error: ${e.message} 💕`);
-    } finally {
-        if (localFile) await fs.unlink(localFile).catch(() => {});
     }
 });
 

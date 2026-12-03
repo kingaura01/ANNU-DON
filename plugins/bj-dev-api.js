@@ -24,7 +24,6 @@ const definitions = [
     { pattern: 'ytsearch', alias: ['bjytsearch'], path: '/search/youtube', category: 'search', usage: '.ytsearch song name', params: q => ({ q }) },
     { pattern: 'imgsearch', alias: ['bjimgsearch'], path: '/search/bing-image', category: 'search', usage: '.imgsearch cats', params: q => ({ search: q }) },
     { pattern: 'pinsearch', alias: ['bjpinsearch'], path: '/search/pinterest', category: 'search', usage: '.pinsearch cats [limit]', params: q => ({ search: q.replace(/\s+\d+$/, ''), limit: (q.match(/\s(\d+)$/) || [])[1] || '5' }) },
-    { pattern: 'ytmp3api', alias: ['bjytmp3'], path: '/downloaders/ytmp3', category: 'download', usage: '.ytmp3api youtube link or search', params: q => ({ query: q, limit: '1' }) },
     { pattern: 'apk1', alias: ['bjapk1'], path: '/tools/apk-dl-v1', category: 'download', usage: '.apk1 app name', params: q => ({ query: q, limit: '1' }) },
     { pattern: 'apk2', alias: ['bjapk2'], path: '/tools/apk-dl-v2', category: 'download', usage: '.apk2 app name', params: q => ({ query: q }) },
     { pattern: 'zip', alias: ['bjzip'], path: '/tools/website-to-zip', category: 'tools', usage: '.zip https://example.com', params: q => ({ url: q }) },
@@ -154,9 +153,6 @@ for (const definition of definitions) {
                 return reply(`❌ ${data?.message || data?.error || data?.result?.message || 'BJ-Dev API did not return a result.'}`);
             }
             const urls = collectUrls(data);
-            if (definition.path === '/downloaders/ytmp3' && urls[0]) {
-                return conn.sendMessage(from, { audio: { url: urls[0] }, mimetype: 'audio/mpeg', ptt: false }, { quoted: mek });
-            }
             if (definition.path === '/media/tts-pro' && urls[0]) {
                 return conn.sendMessage(from, { audio: { url: urls[0] }, mimetype: 'audio/mpeg', ptt: true }, { quoted: mek });
             }
