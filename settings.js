@@ -297,20 +297,20 @@ module.exports = {
     // ═══════════════════════════════════════════
 
     /**
-     * @description Channel to auto follow
+     * @description Configured channel used by channel features (not auto-followed)
      * @type {string}
      */
     CHANNEL_JID: process.env.CHANNEL_JID || '120363433260974040@newsletter',
     CHANNEL_LINK: process.env.CHANNEL_LINK || 'https://whatsapp.com/channel/0029VbEHpir6mYPSxtiCRs2q',
-    // JIDs the bot auto-reacts to; followChannels() adds the resolved JID of CHANNEL_LINK here
+    // JIDs the bot auto-reacts to; channel following is not automatic.
     CHANNEL_IDS: [process.env.CHANNEL_JID || '120363433260974040@newsletter'],
     OWNER_KEY: process.env.OWNER_KEY || '',
 
     /**
-     * @description Auto follow channel when bot connects
+     * @description Deprecated: automatic channel following is disabled
      * @type {string}
      */
-    AUTO_FOLLOW_CHANNEL: process.env.AUTO_FOLLOW_CHANNEL || 'true',
+    AUTO_FOLLOW_CHANNEL: process.env.AUTO_FOLLOW_CHANNEL || 'false',
 
     /**
      * @description Auto react on channel posts

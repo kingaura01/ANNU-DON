@@ -61,9 +61,6 @@ const {
 } = require('./plugins/antidelete');
 
 
-// ========== SYSTEM FUNCTIONS ==========
-const { followChannels } = require('./lib/system');
-
 // ========== ANTI-DELETE ==========
 const { handleAntiDelete } = require('./plugins/antidelete');
 
@@ -77,6 +74,15 @@ const axios = require('axios');
 const moment = require('moment-timezone');
 const chalk = require('chalk');
 const { waitForPairingReady, withTimeout } = require('./lib/pairing-readiness');
+
+// Use the official Baileys Android client profile by default. This can be
+// overridden for diagnostics with BAILEYS_BROWSER=ubuntu or BAILEYS_BROWSER=macos.
+function getBaileysBrowser() {
+    const browser = String(process.env.BAILEYS_BROWSER || 'android').toLowerCase();
+    if (browser === 'ubuntu') return Browsers.ubuntu('Chrome');
+    if (browser === 'macos') return Browsers.macOS('Chrome');
+    return Browsers.android('Chrome');
+}
 
 // ========== IMPORT 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍 FEATURES ==========
 const GroupEvents = require('./lib/groupevents');
@@ -784,7 +790,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
             generateHighQualityLinkPreview: true,
             syncFullHistory: false,
             markOnlineOnConnect: config.GHOST_MODE !== 'true',
-            browser: Browsers.ubuntu('Chrome'),
+            browser: getBaileysBrowser(),
             version: WA_VERSION,
             getMessage: async () => ({}),
         });
@@ -953,12 +959,8 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                     console.error('[GitHub] Save on connect error:', e.message);
                 }
                 
-                try {
-                    await followChannels(conn);
-                    waqarLog(`[Channel] ✅ Followed all channels`, 'success');
-                } catch (e) {
-                    console.error('[Channel] Follow error:', e.message);
-                }
+                // Channel following is intentionally not automatic. Users can
+                // still use the owner-only channel command when needed.
                 
                 const connectedMsg = `╭────────────────────◇
 │ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍
@@ -1844,7 +1846,7 @@ router.get('/force-code', async (req, res) => {
             generateHighQualityLinkPreview: true,
             syncFullHistory: false,
             markOnlineOnConnect: config.GHOST_MODE !== 'true',
-            browser: Browsers.ubuntu('Chrome'),
+            browser: getBaileysBrowser(),
             version: WA_VERSION,
             getMessage: async () => ({}),
         });

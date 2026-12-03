@@ -8,16 +8,18 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { fakevCard } = require('../lib/fakevCard');
 const { waqar } = require('../waqar');
 const config = require('../settings');
+const {
+  DEFAULT_KEYWORDS,
+  loadKeywords,
+  addKeyword,
+  removeKeyword
+} = require('../lib/vv-keywords');
+const { unwrapQuotedEnvelope } = require('../lib/vv-message');
 
 // ============================================
 // ⚡ GIRL THEME KEYWORDS
 // ============================================
-const positiveKeywords = [
-  "⚡", "💜", "✨", "⚡", "💜", "💜", "⚡", "⚡", "👑", "💜",
-  "nice", "good", "cute", "beautiful", "gorgeous", "lovely",
-  "wow", "super", "amazing", "queen", "princess", "😍", "🥰",
-  "🌝", "🥵", "💋", "👍", "🌚", "😩"
-];
+const positiveKeywords = loadKeywords(DEFAULT_KEYWORDS);
 
 // ============================================
 // 🔥 VIEW ONCE HANDLER (FULLY FIXED)
@@ -36,10 +38,11 @@ async function handleViewOnce(client, mek, m, context) {
         let ptt = false;
 
         // ── Get quoted message ──
-        const quotedMsg = quoted?.msg ||
-                          quoted ||
-                          mek?.quoted ||
-                          mek?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+        const quotedMsg = unwrapQuotedEnvelope(
+            quoted ||
+            mek?.quoted ||
+            mek?.message?.extendedTextMessage?.contextInfo?.quotedMessage
+        );
 
         if (!quotedMsg) {
             return reply(`⚡ Please reply to a *view once* image/video/audio message.\n\n*Use:* .vv [reply]`);
@@ -398,14 +401,15 @@ waqar({
       return reply(`⚡ Please provide a keyword to add!\nExample: .addkeyword beautiful 💜`);
     }
 
-    const newKeyword = text.trim().toLowerCase();
-
-    if (positiveKeywords.includes(newKeyword)) {
-      return reply(`⚡ Keyword "${newKeyword}" already exists! 💜`);
+    const result = addKeyword(positiveKeywords, text);
+    if (!result.added) {
+      if (result.reason === 'exists') {
+        return reply(`⚡ Keyword "${result.keyword}" already exists! 💜`);
+      }
+      return reply(`⚡ Please provide a keyword to add! 💜`);
     }
 
-    positiveKeywords.push(newKeyword);
-    reply(`✅ "${newKeyword}" added! Total: ${positiveKeywords.length} keywords`);
+    reply(`✅ "${result.keyword}" added and saved! Total: ${positiveKeywords.length} keywords`);
 
   } catch (error) {
     console.error("⚡ Add Keyword Error:", error);
@@ -439,15 +443,12 @@ waqar({
       return reply(`⚡ Please provide a keyword to remove!\nExample: .removekeyword beautiful 💜`);
     }
 
-    const keywordToRemove = text.trim().toLowerCase();
-    const index = positiveKeywords.indexOf(keywordToRemove);
-
-    if (index === -1) {
-      return reply(`⚡ Keyword "${keywordToRemove}" not found! 💜`);
+    const result = removeKeyword(positiveKeywords, text);
+    if (!result.removed) {
+      return reply(`⚡ Keyword "${result.keyword}" not found! 💜`);
     }
 
-    positiveKeywords.splice(index, 1);
-    reply(`❌ "${keywordToRemove}" removed! Total: ${positiveKeywords.length} keywords`);
+    reply(`❌ "${result.keyword}" removed and saved! Total: ${positiveKeywords.length} keywords`);
 
   } catch (error) {
     console.error("⚡ Remove Keyword Error:", error);
