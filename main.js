@@ -75,10 +75,11 @@ const moment = require('moment-timezone');
 const chalk = require('chalk');
 const { waitForPairingReady, withTimeout } = require('./lib/pairing-readiness');
 
-// Use the official Baileys Android client profile by default. This can be
-// overridden for diagnostics with BAILEYS_BROWSER=ubuntu or BAILEYS_BROWSER=macos.
+// Use the official Baileys Ubuntu/Chrome profile by default because WhatsApp
+// phone-number pairing rejects the Android browser identity in this flow.
+// Android remains opt-in with BAILEYS_BROWSER=android for diagnostics.
 function getBaileysBrowser() {
-    const browser = String(process.env.BAILEYS_BROWSER || 'android').toLowerCase();
+    const browser = String(process.env.BAILEYS_BROWSER || 'ubuntu').toLowerCase();
     if (browser === 'ubuntu') return Browsers.ubuntu('Chrome');
     if (browser === 'macos') return Browsers.macOS('Chrome');
     return Browsers.android('Chrome');
