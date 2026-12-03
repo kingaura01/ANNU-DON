@@ -112,9 +112,6 @@ async function handleViewOnce(conn, mek, m, context) {
     try {
         const quotedMsg = quoted?.msg || quoted || mek?.quoted || mek?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
         if (!quotedMsg) return reply('🌸 View-once message par reply karke `.vv` bhejein.');
-        if (!isOwnMediaReply(mek, quoted, sender)) {
-            return reply('🔒 `.vv` sirf aapke apne bheje hue view-once media ke liye available hai.');
-        }
         const { content, isViewOnce } = unwrapViewOnce(quotedMsg);
         if (!isViewOnce) return reply('🌸 Please reply to a view-once image, video or audio message.\n\nUse: .vv');
 
