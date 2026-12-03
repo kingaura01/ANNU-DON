@@ -77,6 +77,38 @@ async function downloadMedia(media, quoted) {
     return null;
 }
 
+// The quoted copy of a view-once message often arrives with stripped media
+// fields, so as a last resort fetch the ORIGINAL message from the bot's
+// message store (bound in main.js as conn.store) and download from it.
+async function downloadFromStore(conn, mek, context) {
+    try {
+        const store = conn?.store;
+        if (!store || typeof store.loadMessage !== 'function') return null;
+        const message = mek?.message || {};
+        const contextInfo = message.extendedTextMessage?.contextInfo ||
+            message.imageMessage?.contextInfo ||
+            message.videoMessage?.contextInfo ||
+            message.audioMessage?.contextInfo ||
+            message.documentMessage?.contextInfo;
+        const stanzaId = contextInfo?.stanzaId;
+        if (!stanzaId) return null;
+        const original = await store.loadMessage(context.from, stanzaId);
+        if (!original?.message) return null;
+        const { content, isViewOnce } = unwrapViewOnce(original.message);
+        if (!isViewOnce) return null;
+        const media = getMedia(content);
+        if (!media) return null;
+        const stream = await downloadContentFromMessage(media.message, media.type);
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        const buffer = Buffer.concat(chunks);
+        return buffer.length ? buffer : null;
+    } catch (error) {
+        console.error('[ViewOnce] Store download error:', error.message);
+        return null;
+    }
+}
+
 function getQuotedSender(mek, quoted) {
     const message = mek?.message || {};
     const contextInfo = message.extendedTextMessage?.contextInfo ||
@@ -120,7 +152,8 @@ async function handleViewOnce(conn, mek, m, context) {
             return reply('🌸 Unsupported view-once media type. Image, video, audio or document required.');
         }
 
-        const buffer = await downloadMedia(media, quoted);
+        let buffer = await downloadMedia(media, quoted);
+        if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context);
         if (!buffer || !buffer.length) return reply('❌ Media download nahi ho saki. View-once message ko dobara receive karke try karein.');
 
         const originalCaption = media.message.caption || '';
