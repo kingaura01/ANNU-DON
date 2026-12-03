@@ -806,6 +806,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
             qrIssuedAt: null
         });
         store.bind(conn.ev);
+        conn.store = store;
         conn.ev.on('connection.update', update => {
             if (pairingMethod !== 'qr' || !update.qr || activeSockets.get(sanitizedNumber) !== conn) return;
             const current = sessionStatus.get(sanitizedNumber) || {};
