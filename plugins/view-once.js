@@ -4,7 +4,10 @@
 // 🔥 Fixed: Unsupported media type error + Download fix
 // ============================================
 
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const {
+  downloadContentFromMessage,
+  downloadMediaMessage
+} = require('@whiskeysockets/baileys');
 const { fakevCard } = require('../lib/fakevCard');
 const { waqar } = require('../waqar');
 const config = require('../settings');
@@ -132,13 +135,44 @@ async function handleViewOnce(client, mek, m, context) {
 
             // ── Fallback ──
             try {
-                if (typeof quoted?.download === 'function') {
+                // Official Baileys can re-request expired media URLs when it
+                // receives the complete WAMessage envelope. This is required
+                // for many view-once messages and cannot be done with only the
+                // nested image/video/audio payload.
+                const envelope = {
+                    key: quoted?.key || mek?.key,
+                    message: quotedMsg
+                };
+                const logger = client.logger || {
+                    info() {},
+                    warn() {},
+                    error() {},
+                    debug() {}
+                };
+                buffer = await downloadMediaMessage(envelope, 'buffer', {}, {
+                    logger,
+                    reuploadRequest: async (message) => {
+                        if (typeof client.updateMediaMessage === 'function') {
+                            return (await client.updateMediaMessage(message)) || message;
+                        }
+                        return message;
+                    }
+                });
+
+                if (!buffer?.length && typeof quoted?.download === 'function') {
                     buffer = await quoted.download();
-                } else if (typeof mek?.quoted?.download === 'function') {
-                    buffer = await mek.quoted.download();
                 }
             } catch (e2) {
-                console.error('[ViewOnce] Fallback download error:', e2.message);
+                console.error('[ViewOnce] Re-upload download error:', e2.message);
+                try {
+                    if (typeof quoted?.download === 'function') {
+                        buffer = await quoted.download();
+                    } else if (typeof mek?.quoted?.download === 'function') {
+                        buffer = await mek.quoted.download();
+                    }
+                } catch (e3) {
+                    console.error('[ViewOnce] Final download error:', e3.message);
+                }
             }
         }
 
