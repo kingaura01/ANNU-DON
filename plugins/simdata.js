@@ -6,7 +6,7 @@
 const axios = require('axios');
 const { waqar } = require('../waqar');
 
-const SIM_API = 'https://ftgm-simdb-api.vercel.app/api/sim';
+const SIM_API = 'https://mani-mode-api.vercel.app/api/sim';
 const MAX_DEPTH = 4;
 const MAX_ITEMS = 40;
 const MAX_TEXT_LENGTH = 3500;
