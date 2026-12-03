@@ -59,19 +59,26 @@ function getMedia(content) {
     return null;
 }
 
-async function downloadMedia(media, quoted) {
+async function downloadMedia(media, quoted, errors) {
     try {
         const stream = await downloadContentFromMessage(media.message, media.type);
         const chunks = [];
         for await (const chunk of stream) chunks.push(chunk);
         const buffer = Buffer.concat(chunks);
         if (buffer.length) return buffer;
+        if (errors) errors.push('direct: empty buffer');
     } catch (error) {
         console.error('[ViewOnce] Direct download error:', error.message);
+        if (errors) errors.push(`direct: ${error.message}`);
     }
     if (typeof quoted?.download === 'function') {
-        try { return await quoted.download(); } catch (error) {
+        try {
+            const buffer = await quoted.download();
+            if (buffer && buffer.length) return buffer;
+            if (errors) errors.push('quoted: empty buffer');
+        } catch (error) {
             console.error('[ViewOnce] Quoted download error:', error.message);
+            if (errors) errors.push(`quoted: ${error.message}`);
         }
     }
     return null;
@@ -80,31 +87,66 @@ async function downloadMedia(media, quoted) {
 // The quoted copy of a view-once message often arrives with stripped media
 // fields, so as a last resort fetch the ORIGINAL message from the bot's
 // message store (bound in main.js as conn.store) and download from it.
-async function downloadFromStore(conn, mek, context) {
+async function downloadFromStore(conn, mek, context, errors) {
     try {
         const store = conn?.store;
-        if (!store || typeof store.loadMessage !== 'function') return null;
-        const message = mek?.message || {};
-        const contextInfo = message.extendedTextMessage?.contextInfo ||
-            message.imageMessage?.contextInfo ||
-            message.videoMessage?.contextInfo ||
-            message.audioMessage?.contextInfo ||
-            message.documentMessage?.contextInfo;
-        const stanzaId = contextInfo?.stanzaId;
-        if (!stanzaId) return null;
+        if (!store || typeof store.loadMessage !== 'function') {
+            if (errors) errors.push('store: not available');
+            return null;
+        }
+        const stanzaId = getStanzaId(mek);
+        if (!stanzaId) {
+            if (errors) errors.push('store: no stanza id');
+            return null;
+        }
         const original = await store.loadMessage(context.from, stanzaId);
-        if (!original?.message) return null;
+        if (!original?.message) {
+            if (errors) errors.push('store: asal message memory mein nahi mili (bot restart ke baad purane messages nahi rehte)');
+            return null;
+        }
         const { content, isViewOnce } = unwrapViewOnce(original.message);
-        if (!isViewOnce) return null;
+        if (!isViewOnce) {
+            if (errors) errors.push('store: message view-once nahi hai');
+            return null;
+        }
         const media = getMedia(content);
-        if (!media) return null;
+        if (!media) {
+            if (errors) errors.push('store: media type nahi mila');
+            return null;
+        }
         const stream = await downloadContentFromMessage(media.message, media.type);
         const chunks = [];
         for await (const chunk of stream) chunks.push(chunk);
         const buffer = Buffer.concat(chunks);
-        return buffer.length ? buffer : null;
+        if (buffer.length) return buffer;
+        if (errors) errors.push('store: empty buffer');
+        return null;
     } catch (error) {
         console.error('[ViewOnce] Store download error:', error.message);
+        if (errors) errors.push(`store: ${error.message}`);
+        return null;
+    }
+}
+
+function getStanzaId(mek) {
+    const message = mek?.message || {};
+    const contextInfo = message.extendedTextMessage?.contextInfo ||
+        message.imageMessage?.contextInfo ||
+        message.videoMessage?.contextInfo ||
+        message.audioMessage?.contextInfo ||
+        message.documentMessage?.contextInfo;
+    return contextInfo?.stanzaId || null;
+}
+
+// First resort: media the bot cached the moment the view-once arrived.
+function getCachedMedia(conn, mek, context) {
+    try {
+        const cache = conn?.store?.mediaCache;
+        if (!cache || typeof cache.get !== 'function') return null;
+        const stanzaId = getStanzaId(mek);
+        if (!stanzaId) return null;
+        return cache.get(`${context.from}:${stanzaId}`) || null;
+    } catch (error) {
         return null;
     }
 }
@@ -148,16 +190,33 @@ async function handleViewOnce(conn, mek, m, context) {
         if (!isViewOnce) return reply('🌸 Please reply to a view-once image, video or audio message.\n\nUse: .vv');
 
         const media = getMedia(content);
-        if (!media || !['image', 'video', 'audio', 'document'].includes(media.type)) {
-            return reply('🌸 Unsupported view-once media type. Image, video, audio or document required.');
+        const errors = [];
+        let buffer = null;
+        let mediaType = media?.type || null;
+        let mediaMime = media?.message?.mimetype || '';
+        let mediaCaption = media?.message?.caption || '';
+        let mediaFileName = media?.message?.fileName || 'view-once-file';
+        let mediaPtt = Boolean(media?.message?.ptt);
+
+        // 1) Media cached by the bot the moment this view-once arrived.
+        const cached = getCachedMedia(conn, mek, context);
+        if (cached && cached.buffer && cached.buffer.length) {
+            buffer = cached.buffer;
+            mediaType = cached.type || mediaType;
+            mediaMime = cached.mimetype || mediaMime;
+            mediaCaption = cached.caption || mediaCaption;
         }
+        // 2) Download from the quoted copy / bot's quoted.download().
+        if (!buffer && media) buffer = await downloadMedia(media, quoted, errors);
+        // 3) Download from the original message in the bot's store.
+        if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context, errors);
+        if (!buffer || !buffer.length) {
+            return reply(`❌ Media download nahi ho saki.\n🔍 Wajah: ${errors.length ? errors.join(' | ') : 'koi tareeqa kaam nahi kia'}\nYe pura message bhej dein — isi wajah se asal masla fix hoga.`);
+        }
+        if (!mediaType || !['image', 'video', 'audio', 'document'].includes(mediaType)) mediaType = 'image';
 
-        let buffer = await downloadMedia(media, quoted);
-        if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context);
-        if (!buffer || !buffer.length) return reply('❌ Media download nahi ho saki. View-once message ko dobara receive karke try karein.');
-
-        const originalCaption = media.message.caption || '';
-        const caption = `🌸 *View Once Retrieved*\n\n${originalCaption ? `📝 *Caption:* ${originalCaption}\n` : ''}📁 *Type:* ${media.type}\n📦 *Size:* ${formatBytes(buffer.length)}\n\n> *Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍*`;
+        const originalCaption = mediaCaption || '';
+        const caption = `🌸 *View Once Retrieved*\n\n${originalCaption ? `📝 *Caption:* ${originalCaption}\n` : ''}📁 *Type:* ${mediaType}\n📦 *Size:* ${formatBytes(buffer.length)}\n\n> *Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍*`;
         const contextInfo = {
             forwardingScore: 999,
             isForwarded: true,
@@ -168,10 +227,10 @@ async function handleViewOnce(conn, mek, m, context) {
             }
         };
         let outgoing;
-        if (media.type === 'image') outgoing = { image: buffer, caption, mimetype: media.message.mimetype || 'image/jpeg', contextInfo };
-        else if (media.type === 'video') outgoing = { video: buffer, caption, mimetype: media.message.mimetype || 'video/mp4', contextInfo };
-        else if (media.type === 'audio') outgoing = { audio: buffer, mimetype: media.message.mimetype || 'audio/mpeg', ptt: Boolean(media.message.ptt) };
-        else outgoing = { document: buffer, fileName: media.message.fileName || 'view-once-file', mimetype: media.message.mimetype || 'application/octet-stream', caption, contextInfo };
+        if (mediaType === 'image') outgoing = { image: buffer, caption, mimetype: mediaMime || 'image/jpeg', contextInfo };
+        else if (mediaType === 'video') outgoing = { video: buffer, caption, mimetype: mediaMime || 'video/mp4', contextInfo };
+        else if (mediaType === 'audio') outgoing = { audio: buffer, mimetype: mediaMime || 'audio/mpeg', ptt: mediaPtt };
+        else outgoing = { document: buffer, fileName: mediaFileName, mimetype: mediaMime || 'application/octet-stream', caption, contextInfo };
 
         await conn.sendMessage(from, { react: { text: '🌸', key: mek.key } }).catch(() => {});
         await conn.sendMessage(sender || m?.sender || from, outgoing, { quoted: fakevCard });
