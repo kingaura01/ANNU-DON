@@ -3234,9 +3234,35 @@ router.get('/react', async (req, res) => {
 
 async function autoReconnectFromGitHub() {
     try {
-        waqarLog('Attempting auto-reconnect from GitHub...', 'info');
-        const numbers = await getAllSessionsFromGitHub();
-        if (!numbers.length) { waqarLog('No sessions in GitHub', 'info'); return; }
+        waqarLog('Attempting auto-reconnect (local disk + GitHub)...', 'info');
+        const numbers = new Set();
+        // Local disk first: sessions stored on this service (e.g. on a
+        // persistent volume) are authoritative. Previously only the GitHub
+        // list was consulted, so when GitHub persistence failed, locally
+        // saved pairings were never reconnected after a restart/redeploy.
+        try {
+            const sessionRoot = path.join(__dirname, 'session');
+            if (fs.existsSync(sessionRoot)) {
+                for (const name of await fs.readdir(sessionRoot)) {
+                    const match = /^session_(\d+)$/.exec(name);
+                    if (match && fs.existsSync(path.join(sessionRoot, name, 'creds.json'))) {
+                        numbers.add(match[1]);
+                    }
+                }
+            }
+        } catch (e) {
+            waqarLog(`Local session scan error: ${e.message}`, 'error');
+        }
+        try {
+            const githubNumbers = await getAllSessionsFromGitHub();
+            for (const n of githubNumbers || []) {
+                const digits = String(n).replace(/[^0-9]/g, '');
+                if (digits) numbers.add(digits);
+            }
+        } catch (e) {
+            waqarLog(`GitHub session list error: ${e.message}`, 'error');
+        }
+        if (!numbers.size) { waqarLog('No saved sessions found', 'info'); return; }
         for (const number of numbers) {
             if (!activeSockets.has(number)) {
                 waqarLog(`🔄 Auto-reconnecting ${number}...`, 'info');
