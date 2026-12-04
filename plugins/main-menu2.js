@@ -427,6 +427,9 @@ for (const cmd of commands) {
 for (const [category, cmds] of categoryMap) {
     // Reserve `.audio` for the song downloader; audio effects remain listed by `.audioeffects`.
     if (category.toLowerCase() === 'audio') continue;
+    // Reserve `.sticker` for the sticker maker (plugins/sticker.js); the sticker
+    // category list stays available via `.stickermenu` / the main menu.
+    if (category.toLowerCase() === 'sticker') continue;
 
     const emoji = getCategoryIcon(category);
     const prefix = config.PREFIX || '.';
