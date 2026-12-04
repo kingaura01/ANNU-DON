@@ -8,13 +8,30 @@
 const { waqar } = require('../waqar');
 
 const GEN_TIMEOUT_MS = 90000;
-const MODEL = 'gemini-2.5-flash-image';
+// Har model ki quota alag hoti hai — pehla 429/404 de to doosra try hota hai.
+const MODELS = ['gemini-2.5-flash-image', 'gemini-2.0-flash-preview-image-generation'];
 
 async function generateImage(prompt) {
     const key = process.env.GEMINI_API_KEY;
     if (!key) throw new Error('GEMINI_API_KEY set nahi hai — Railway Variables mein add karein');
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+    let lastError = null;
+    for (const model of MODELS) {
+        try {
+            return await generateWithModel(prompt, key, model);
+        } catch (error) {
+            lastError = error;
+            const msg = (error && error.message) || '';
+            // Sirf quota (429) ya model-na-milne (404) par agla model try karein.
+            if (!/\(429\)|\(404\)/.test(msg)) throw error;
+            console.error(`[AI-IMG] ${model} failed (${msg.slice(0, 80)}), trying next model...`);
+        }
+    }
+    throw lastError || new Error('Gemini ne image nahi bheji');
+}
+
+async function generateWithModel(prompt, key, model) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), GEN_TIMEOUT_MS);
     try {
