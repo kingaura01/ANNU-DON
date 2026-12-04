@@ -364,22 +364,23 @@ async function cacheViewOnceMedia(store, msg) {
             break;
         }
         const mediaMsg = current && (current.imageMessage || current.videoMessage || current.audioMessage);
-        if (!mediaMsg) return;
+        if (!mediaMsg) { if (isVO) console.log('[VV-Cache] VO message but no media extracted:', msg.key.remoteJid, msg.key.id, 'keys:', Object.keys(current || {}).join(',')); return; }
         if (!isVO && !mediaMsg.viewOnce) return;
         const type = current.imageMessage ? 'image' : current.videoMessage ? 'video' : 'audio';
         const stream = await downloadContentFromMessage(mediaMsg, type);
         const chunks = [];
         for await (const chunk of stream) chunks.push(chunk);
         const buffer = Buffer.concat(chunks);
-        if (!buffer.length) return;
+        if (!buffer.length) { console.log('[VV-Cache] empty download for', msg.key.remoteJid, msg.key.id); return; }
         store.mediaCache.set(msg.key.remoteJid + ':' + msg.key.id, {
             buffer, type, mimetype: mediaMsg.mimetype || '', caption: mediaMsg.caption || ''
         });
+        console.log('[VV-Cache] cached', type, buffer.length + 'B', 'for', msg.key.remoteJid + ':' + msg.key.id);
         while (store.mediaCache.size > 50) {
             store.mediaCache.delete(store.mediaCache.keys().next().value);
         }
     } catch (error) {
-        // Silent: caching is best-effort, .vv still has the other paths.
+        console.log('[VV-Cache] FAILED for', msg && msg.key && (msg.key.remoteJid + ':' + msg.key.id), '-', error && error.message);
     }
 }
 
