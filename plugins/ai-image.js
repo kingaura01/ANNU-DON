@@ -8,15 +8,45 @@
 const { waqar } = require('../waqar');
 
 const GEN_TIMEOUT_MS = 90000;
-// Har model ki quota alag hoti hai — pehla 429/404 de to doosra try hota hai.
-const MODELS = ['gemini-2.5-flash-image', 'gemini-2.0-flash-preview-image-generation'];
+// Model ke naam guess nahi karte — bot khud Google se poochta hai ke is key par
+// kaun se image models available hain, phir unhi ko ek ek karke try karta hai.
+const PREFERRED = ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];
+let cachedModels = null;
+
+async function getImageModels(key) {
+    if (cachedModels && cachedModels.length) return cachedModels;
+    try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+            headers: { 'x-goog-api-key': key, 'User-Agent': 'ANNU-DON-Bot' }
+        });
+        if (!res.ok) throw new Error('list models failed (' + res.status + ')');
+        const data = await res.json();
+        const names = (data.models || [])
+            .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+            .map(m => String(m.name || '').replace(/^models\//, ''))
+            .filter(n => n.toLowerCase().includes('image'));
+        names.sort((a, b) => {
+            const ia = PREFERRED.indexOf(a), ib = PREFERRED.indexOf(b);
+            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+        if (names.length) {
+            cachedModels = names;
+            console.log('[AI-IMG] Available image models:', names.join(', '));
+            return names;
+        }
+    } catch (e) {
+        console.error('[AI-IMG] ListModels error:', e && e.message);
+    }
+    return PREFERRED.slice();
+}
 
 async function generateImage(prompt) {
     const key = process.env.GEMINI_API_KEY;
     if (!key) throw new Error('GEMINI_API_KEY set nahi hai — Railway Variables mein add karein');
 
+    const models = await getImageModels(key);
     let lastError = null;
-    for (const model of MODELS) {
+    for (const model of models) {
         try {
             return await generateWithModel(prompt, key, model);
         } catch (error) {
