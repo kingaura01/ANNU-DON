@@ -6,6 +6,8 @@
 // Providers (jo pehle available ho, wahi chalta hai):
 //   1) Hugging Face — Railway Variables mein HF_TOKEN (free tier image models)
 //   2) Gemini — Railway Variables mein GEMINI_API_KEY (models khud detect hote hain)
+//   3) Pollinations — keyless public endpoint (kabhi 402/503 deta hai, is liye
+//      retries ke saath last-resort fallback ke tor par)
 
 const { waqar } = require('../waqar');
 
@@ -168,15 +170,51 @@ async function generateViaGemini(prompt) {
     throw lastError || new Error('Gemini ne image nahi bheji');
 }
 
+// ============================ POLLINATIONS (keyless) ============================
+
+// Bina key ke chalta hai, lekin anonymous quota sakht hai: aksar 402/503 milta
+// hai aur kabhi image. Is liye chand retries ke saath try karte hain — ek
+// kamyab response hi kaafi hai. (Live test 2026-12-05: 3 requests mein 1 image.)
+const POL_TIMEOUT_MS = 60000;
+const POL_ATTEMPTS = 5;
+
+async function generateViaPollinations(prompt) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= POL_ATTEMPTS; attempt++) {
+        const seed = Math.floor(Math.random() * 1000000);
+        const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), POL_TIMEOUT_MS);
+        try {
+            const res = await fetch(url, {
+                signal: controller.signal,
+                headers: { 'User-Agent': 'ANNU-DON-Bot' }
+            });
+            const type = res.headers.get('content-type') || '';
+            if (res.ok && type.startsWith('image/')) {
+                const buffer = Buffer.from(await res.arrayBuffer());
+                if (buffer.length > 5000) return buffer;
+                throw new Error('Pollinations ne bohat choti image bheji');
+            }
+            throw new Error(`Pollinations error (${res.status})`);
+        } catch (error) {
+            lastError = error;
+            console.error(`[AI-IMG] Pollinations attempt ${attempt}/${POL_ATTEMPTS} failed: ${error && error.message}`);
+            if (attempt < POL_ATTEMPTS) await new Promise(r => setTimeout(r, 4000));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw lastError || new Error('Pollinations ne image nahi bheji');
+}
+
 // ============================ ORCHESTRATOR ============================
 
 async function generateImage(prompt) {
     const providers = [];
     if (process.env.HF_TOKEN) providers.push(['HuggingFace', generateViaHF]);
     if (process.env.GEMINI_API_KEY) providers.push(['Gemini', generateViaGemini]);
-    if (!providers.length) {
-        throw new Error('Koi image provider set nahi hai — Railway Variables mein HF_TOKEN ya GEMINI_API_KEY add karein');
-    }
+    providers.push(['Pollinations', generateViaPollinations]);
     let lastError = null;
     for (const [name, fn] of providers) {
         try {
