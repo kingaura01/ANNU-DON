@@ -3,7 +3,7 @@
 // Reliable image/video/audio retrieval + optional auto trigger
 // ============================================
 
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, downloadMediaMessage } = require('@whiskeysockets/baileys');
 const { fakevCard } = require('../lib/fakevCard');
 const { waqar } = require('../waqar');
 const config = require('../settings');
@@ -82,6 +82,53 @@ async function downloadMedia(media, quoted, errors) {
         }
     }
     return null;
+}
+
+// WhatsApp strips the media URL/directPath from the QUOTED copy of a
+// view-once, so a plain download has nothing to fetch. downloadMediaMessage
+// with reuploadRequest asks the original sender's phone to re-upload the
+// media — the standard way view-once retrieval works.
+async function downloadViaReupload(conn, mek, context, quoted, errors) {
+    try {
+        if (!conn || typeof conn.updateMediaMessage !== 'function') {
+            if (errors) errors.push('reupload: not supported by this connection');
+            return null;
+        }
+        let msgObj = null;
+        if (quoted && quoted.message) {
+            msgObj = quoted.key ? quoted : { key: { remoteJid: context.from, id: getStanzaId(mek), participant: getQuotedSender(mek, quoted) }, message: quoted.message };
+        } else {
+            const ctxInfo = mek?.message?.extendedTextMessage?.contextInfo ||
+                mek?.message?.imageMessage?.contextInfo ||
+                mek?.message?.videoMessage?.contextInfo;
+            const rawQuoted = ctxInfo?.quotedMessage;
+            if (rawQuoted) {
+                msgObj = { key: { remoteJid: context.from, id: getStanzaId(mek), participant: getQuotedSender(mek, quoted) }, message: rawQuoted };
+            }
+        }
+        if (!msgObj || !msgObj.message) {
+            if (errors) errors.push('reupload: quoted message not available');
+            return null;
+        }
+        // Ask the original sender's phone to re-upload the media. This fills
+        // url/directPath back into the message object. The socket has no
+        // query timeout, so race it against our own.
+        const silentLogger = { level: 'silent', info() {}, warn() {}, error() {}, debug() {}, trace() {}, child() { return this; } };
+        const reupload = conn.updateMediaMessage(msgObj);
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('sender phone did not respond in time')), 45000));
+        await Promise.race([reupload, timeout]);
+        const buffer = await downloadMediaMessage(msgObj, 'buffer', {}, {
+            logger: silentLogger,
+            reuploadRequest: conn.updateMediaMessage
+        });
+        if (buffer && buffer.length) return buffer;
+        if (errors) errors.push('reupload: empty buffer after re-upload');
+        return null;
+    } catch (error) {
+        console.error('[ViewOnce] Reupload download error:', error.message);
+        if (errors) errors.push(`reupload: ${error.message}`);
+        return null;
+    }
 }
 
 // The quoted copy of a view-once message often arrives with stripped media
@@ -220,9 +267,12 @@ async function handleViewOnce(conn, mek, m, context) {
             mediaMime = cached.mimetype || mediaMime;
             mediaCaption = cached.caption || mediaCaption;
         }
-        // 2) Download from the quoted copy / bot's quoted.download().
+        // 2) Ask the sender's phone to re-upload the media (works even though
+        //    the quoted copy's own download fields were stripped).
+        if (!buffer) buffer = await downloadViaReupload(conn, mek, context, quoted, errors);
+        // 3) Download from the quoted copy / bot's quoted.download().
         if (!buffer && media) buffer = await downloadMedia(media, quoted, errors);
-        // 3) Download from the original message in the bot's store.
+        // 4) Download from the original message in the bot's store.
         if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context, errors);
         if (!buffer || !buffer.length) {
             return reply(`❌ Media download nahi ho saki.\n🔍 Wajah: ${errors.length ? errors.join(' | ') : 'koi tareeqa kaam nahi kia'}\nYe pura message bhej dein — isi wajah se asal masla fix hoga.`);
