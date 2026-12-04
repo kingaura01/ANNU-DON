@@ -69,7 +69,10 @@ async function generateViaHF(prompt) {
         } catch (error) {
             lastError = error;
             const msg = (error && error.message) || '';
-            if (!/\(429\)|\(402\)|\(404\)|\(503\)/.test(msg)) throw error;
+            // 410 = model deprecated on hf-inference — doosra model try karna hai,
+            // warna pehle model ki wajah se poora HF provider ruk jata hai
+            // (live logs 2026-12-05: FLUX 410 par SDXL kabhi try hi nahi hua).
+            if (!/\(429\)|\(402\)|\(404\)|\(410\)|\(503\)/.test(msg)) throw error;
             console.error(`[AI-IMG] HF ${model} failed (${msg.slice(0, 80)}), trying next...`);
         }
     }
@@ -213,8 +216,10 @@ async function generateViaPollinations(prompt) {
 async function generateImage(prompt) {
     const providers = [];
     if (process.env.HF_TOKEN) providers.push(['HuggingFace', generateViaHF]);
-    if (process.env.GEMINI_API_KEY) providers.push(['Gemini', generateViaGemini]);
+    // Pollinations Gemini se pehle: Mani ke Gemini account par image quota hai
+    // hi nahi (har model 429), pehle try karne se sirf time zaya hota hai.
     providers.push(['Pollinations', generateViaPollinations]);
+    if (process.env.GEMINI_API_KEY) providers.push(['Gemini', generateViaGemini]);
     let lastError = null;
     for (const [name, fn] of providers) {
         try {
