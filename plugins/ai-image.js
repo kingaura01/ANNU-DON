@@ -3,11 +3,79 @@
 // 🎨 ANNU-DON — AI Image Generator (.img)
 // Format: .img prompt text
 // Example: .img a red sports car in a neon city at night
-// Key: Railway Variables mein GEMINI_API_KEY (process.env se parhta hai).
+// Providers (jo pehle available ho, wahi chalta hai):
+//   1) Hugging Face — Railway Variables mein HF_TOKEN (free tier image models)
+//   2) Gemini — Railway Variables mein GEMINI_API_KEY (models khud detect hote hain)
 
 const { waqar } = require('../waqar');
 
 const GEN_TIMEOUT_MS = 90000;
+const HF_TIMEOUT_MS = 120000;
+const HF_MODELS = ['black-forest-labs/FLUX.1-schnell', 'stabilityai/stable-diffusion-xl-base-1.0'];
+
+// ============================ HUGGING FACE ============================
+
+async function generateWithHFModel(prompt, token, model) {
+    const url = `https://router.huggingface.co/hf-inference/models/${model}`;
+    // Model kabhi kabhi "loading" hota hai (503) — ek dafa intezaar karke dobara try.
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), HF_TIMEOUT_MS);
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                signal: controller.signal,
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'ANNU-DON-Bot'
+                },
+                body: JSON.stringify({ inputs: prompt })
+            });
+            const type = res.headers.get('content-type') || '';
+            if (res.ok && type.startsWith('image/')) {
+                const buffer = Buffer.from(await res.arrayBuffer());
+                if (buffer.length) return buffer;
+                throw new Error('HF ne khaali image bheji');
+            }
+            let detail = '';
+            try {
+                const errJson = await res.json();
+                detail = (errJson && (errJson.error || errJson.message)) || '';
+                if (res.status === 503 && attempt === 0) {
+                    const waitSec = Math.min(Number(errJson.estimated_time) || 20, 60);
+                    console.error(`[AI-IMG] HF ${model} loading, ${waitSec}s wait...`);
+                    await new Promise(r => setTimeout(r, waitSec * 1000));
+                    continue;
+                }
+            } catch (e) { /* ignore parse errors */ }
+            throw new Error(`HF error (${res.status})${detail ? ': ' + String(detail).slice(0, 200) : ''}`);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw new Error('HF model load nahi hua (503)');
+}
+
+async function generateViaHF(prompt) {
+    const token = process.env.HF_TOKEN;
+    if (!token) throw new Error('HF_TOKEN set nahi hai');
+    let lastError = null;
+    for (const model of HF_MODELS) {
+        try {
+            return await generateWithHFModel(prompt, token, model);
+        } catch (error) {
+            lastError = error;
+            const msg = (error && error.message) || '';
+            if (!/\(429\)|\(402\)|\(404\)|\(503\)/.test(msg)) throw error;
+            console.error(`[AI-IMG] HF ${model} failed (${msg.slice(0, 80)}), trying next...`);
+        }
+    }
+    throw lastError || new Error('HF ne image nahi bheji');
+}
+
+// ============================ GEMINI ============================
+
 // Model ke naam guess nahi karte — bot khud Google se poochta hai ke is key par
 // kaun se image models available hain, phir unhi ko ek ek karke try karta hai.
 const PREFERRED = ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];
@@ -40,27 +108,7 @@ async function getImageModels(key) {
     return PREFERRED.slice();
 }
 
-async function generateImage(prompt) {
-    const key = process.env.GEMINI_API_KEY;
-    if (!key) throw new Error('GEMINI_API_KEY set nahi hai — Railway Variables mein add karein');
-
-    const models = await getImageModels(key);
-    let lastError = null;
-    for (const model of models) {
-        try {
-            return await generateWithModel(prompt, key, model);
-        } catch (error) {
-            lastError = error;
-            const msg = (error && error.message) || '';
-            // Sirf quota (429) ya model-na-milne (404) par agla model try karein.
-            if (!/\(429\)|\(404\)/.test(msg)) throw error;
-            console.error(`[AI-IMG] ${model} failed (${msg.slice(0, 80)}), trying next model...`);
-        }
-    }
-    throw lastError || new Error('Gemini ne image nahi bheji');
-}
-
-async function generateWithModel(prompt, key, model) {
+async function generateWithGeminiModel(prompt, key, model) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), GEN_TIMEOUT_MS);
@@ -100,6 +148,45 @@ async function generateWithModel(prompt, key, model) {
     } finally {
         clearTimeout(timer);
     }
+}
+
+async function generateViaGemini(prompt) {
+    const key = process.env.GEMINI_API_KEY;
+    if (!key) throw new Error('GEMINI_API_KEY set nahi hai');
+    const models = await getImageModels(key);
+    let lastError = null;
+    for (const model of models) {
+        try {
+            return await generateWithGeminiModel(prompt, key, model);
+        } catch (error) {
+            lastError = error;
+            const msg = (error && error.message) || '';
+            if (!/\(429\)|\(404\)/.test(msg)) throw error;
+            console.error(`[AI-IMG] ${model} failed (${msg.slice(0, 80)}), trying next model...`);
+        }
+    }
+    throw lastError || new Error('Gemini ne image nahi bheji');
+}
+
+// ============================ ORCHESTRATOR ============================
+
+async function generateImage(prompt) {
+    const providers = [];
+    if (process.env.HF_TOKEN) providers.push(['HuggingFace', generateViaHF]);
+    if (process.env.GEMINI_API_KEY) providers.push(['Gemini', generateViaGemini]);
+    if (!providers.length) {
+        throw new Error('Koi image provider set nahi hai — Railway Variables mein HF_TOKEN ya GEMINI_API_KEY add karein');
+    }
+    let lastError = null;
+    for (const [name, fn] of providers) {
+        try {
+            return await fn(prompt);
+        } catch (error) {
+            lastError = error;
+            console.error(`[AI-IMG] Provider ${name} failed:`, error && error.message);
+        }
+    }
+    throw lastError || new Error('Image nahi ban saki');
 }
 
 waqar({
