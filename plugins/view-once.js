@@ -99,7 +99,15 @@ async function downloadFromStore(conn, mek, context, errors) {
             if (errors) errors.push('store: no stanza id');
             return null;
         }
-        const original = await store.loadMessage(context.from, stanzaId);
+        let original = await store.loadMessage(context.from, stanzaId);
+        if (!original?.message && store.messages) {
+            // The same chat can be keyed under a different jid form
+            // (@lid vs @s.whatsapp.net); message ids are unique, so scan all.
+            for (const jid of Object.keys(store.messages)) {
+                const found = await store.loadMessage(jid, stanzaId);
+                if (found?.message) { original = found; break; }
+            }
+        }
         if (!original?.message) {
             if (errors) errors.push('store: asal message memory mein nahi mili (bot restart ke baad purane messages nahi rehte)');
             return null;
@@ -145,7 +153,13 @@ function getCachedMedia(conn, mek, context) {
         if (!cache || typeof cache.get !== 'function') return null;
         const stanzaId = getStanzaId(mek);
         if (!stanzaId) return null;
-        return cache.get(`${context.from}:${stanzaId}`) || null;
+        const hit = cache.get(`${context.from}:${stanzaId}`);
+        if (hit) return hit;
+        // Same chat may be cached under a different jid form; ids are unique.
+        for (const [key, value] of cache.entries()) {
+            if (key.endsWith(`:${stanzaId}`)) return value;
+        }
+        return null;
     } catch (error) {
         return null;
     }
