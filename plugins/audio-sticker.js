@@ -448,8 +448,8 @@ async function handler(m, { sock }) {
     try {
         await ensurePatched()
         const [customPack, customAuth] = rawText.includes('|') ? rawText.split('|').map(s => s.trim()) : [rawText, '']
-        const packname = customPack || global.packname || global.stickpack || global.namaBot || 'ANNU-DON'
-        const author = customAuth || global.author || global.stickauth || global.namaOwner || m.pushName || 'ANNU-DON'
+        const packname = customPack || global.packname || global.stickpack || global.namaBot || 'DM FOR PAID PUBG EDITZ'
+        const author = customAuth || global.author || global.stickauth || global.namaOwner || '923235605702'
         const visualNode = hasOwnVisual ? m : quoted
         const visualInfo = hasOwnVisual ? ownInfo : quotedInfo
         const isVideo = visualInfo.kind === 'video'
