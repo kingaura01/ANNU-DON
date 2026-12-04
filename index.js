@@ -10,7 +10,7 @@ app.use(bodyParser.urlencoded({ extended: true }));
 
 // Railway and other hosts use this endpoint for readiness checks.
 app.get('/health', (_req, res) => {
-    res.status(200).json({ status: 'ok', service: 'mini-mishu', version: '2.0.1' });
+    res.status(200).json({ status: 'ok', service: 'mini-mishu', version: '2.0.2' });
 });
 
 const pairRouter = require('./main');
