@@ -348,6 +348,28 @@ function checkRateLimit(senderNumber) {
 }
 
 // ========== STORE ==========
+// Keep the RAW original of every view-once message exactly as it arrives.
+// The original still carries its mediaKey/directPath; the quoted copy that
+// .vv later receives has those fields stripped, which is why downloads from
+// the quoted copy cannot work. Detection is a plain string scan — a message
+// object is metadata only (no media bytes), so this is cheap and safe.
+function captureRawViewOnce(store, msg) {
+    try {
+        if (!store || !msg || !msg.message || !msg.key || !msg.key.id) return;
+        let raw = null;
+        try { raw = JSON.stringify(msg.message); } catch (_) { return; }
+        if (!raw || raw.indexOf('viewOnce') === -1) return;
+        if (!store.voRaw) store.voRaw = new Map();
+        if (!store.voRaw.has(msg.key.id)) {
+            store.voRaw.set(msg.key.id, { key: msg.key, message: msg.message, jid: msg.key.remoteJid });
+            console.log('[VO-RAW] captured', msg.key.remoteJid, msg.key.id, 'keys:', Object.keys(msg.message).join(','));
+            while (store.voRaw.size > 50) store.voRaw.delete(store.voRaw.keys().next().value);
+        }
+    } catch (e) {
+        console.log('[VO-RAW] capture error:', e && e.message);
+    }
+}
+
 async function cacheViewOnceMedia(store, msg) {
     // Download view-once media the moment it arrives and keep the buffer in
     // the store, so .vv can serve it later even if WhatsApp expires the
@@ -388,6 +410,7 @@ function createStore() {
     const store = {
         messages: {},
         mediaCache: new Map(),
+        voRaw: new Map(),
         bind(ev) {
             ev.on('messages.upsert', ({ messages }) => {
                 for (const msg of messages) {
@@ -396,6 +419,7 @@ function createStore() {
                     if (!store.messages[jid]) store.messages[jid] = [];
                     store.messages[jid].push(msg);
                     if (store.messages[jid].length > 200) store.messages[jid].shift();
+                    captureRawViewOnce(store, msg);
                     cacheViewOnceMedia(store, msg);
                 }
             });
@@ -1033,6 +1057,7 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
         conn.ev.on('messages.upsert', async (msg) => {
             try {
                 const incomingMessages = Array.isArray(msg?.messages) ? msg.messages : [];
+                for (const _m of incomingMessages) captureRawViewOnce(store, _m);
                 let mek = incomingMessages[0];
                 if (!mek?.message) return;
 
