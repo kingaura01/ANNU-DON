@@ -84,6 +84,44 @@ async function downloadMedia(media, quoted, errors) {
     return null;
 }
 
+// The strongest source: the RAW original message the bot itself received,
+// captured on arrival in conn.store.voRaw. Unlike the quoted copy, it still
+// carries mediaKey/directPath, so a normal Baileys download works on it.
+async function downloadFromRawOriginal(conn, stanzaId, errors) {
+    try {
+        const voRaw = conn && conn.store && conn.store.voRaw;
+        if (!voRaw || typeof voRaw.get !== 'function' || !stanzaId) {
+            if (errors) errors.push('raw: no captured original available');
+            return null;
+        }
+        let rawMsg = voRaw.get(stanzaId) || null;
+        if (!rawMsg) {
+            for (const entry of voRaw.values()) {
+                if (entry && entry.key && entry.key.id === stanzaId) { rawMsg = entry; break; }
+            }
+        }
+        if (!rawMsg || !rawMsg.message) {
+            if (errors) errors.push('raw: asal message capture nahi hui (bot ko wo message mila hi nahi)');
+            return null;
+        }
+        const silentLogger = { level: 'silent', info() {}, warn() {}, error() {}, debug() {}, trace() {}, child() { return this; } };
+        const msgObj = { key: rawMsg.key, message: rawMsg.message };
+        const attempt = downloadMediaMessage(msgObj, 'buffer', {}, {
+            logger: silentLogger,
+            reuploadRequest: conn.updateMediaMessage
+        });
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('raw download timed out')), 45000));
+        const buffer = await Promise.race([attempt, timeout]);
+        if (buffer && buffer.length) return buffer;
+        if (errors) errors.push('raw: empty buffer');
+        return null;
+    } catch (error) {
+        console.error('[ViewOnce] Raw-original download error:', error && error.stack ? error.stack : error);
+        if (errors) errors.push(`raw: ${error.message}`);
+        return null;
+    }
+}
+
 // WhatsApp strips the media URL/directPath from the QUOTED copy of a
 // view-once, so a plain download has nothing to fetch. downloadMediaMessage
 // with reuploadRequest asks the original sender's phone to re-upload the
@@ -125,7 +163,7 @@ async function downloadViaReupload(conn, mek, context, quoted, errors) {
         if (errors) errors.push('reupload: empty buffer after re-upload');
         return null;
     } catch (error) {
-        console.error('[ViewOnce] Reupload download error:', error.message);
+        console.error('[ViewOnce] Reupload download error:', error && error.stack ? error.stack : error);
         if (errors) errors.push(`reupload: ${error.message}`);
         return null;
     }
@@ -251,6 +289,7 @@ async function handleViewOnce(conn, mek, m, context) {
         if (!isViewOnce) return reply('🌸 Please reply to a view-once image, video or audio message.\n\nUse: .vv');
 
         const media = getMedia(content);
+        const stanzaId = getStanzaId(mek);
         const errors = [];
         let buffer = null;
         let mediaType = media?.type || null;
@@ -267,12 +306,14 @@ async function handleViewOnce(conn, mek, m, context) {
             mediaMime = cached.mimetype || mediaMime;
             mediaCaption = cached.caption || mediaCaption;
         }
-        // 2) Ask the sender's phone to re-upload the media (works even though
+        // 2) The captured RAW original message (mediaKey/directPath intact).
+        if (!buffer) buffer = await downloadFromRawOriginal(conn, stanzaId, errors);
+        // 3) Ask the sender's phone to re-upload the media (works even though
         //    the quoted copy's own download fields were stripped).
         if (!buffer) buffer = await downloadViaReupload(conn, mek, context, quoted, errors);
-        // 3) Download from the quoted copy / bot's quoted.download().
+        // 4) Download from the quoted copy / bot's quoted.download().
         if (!buffer && media) buffer = await downloadMedia(media, quoted, errors);
-        // 4) Download from the original message in the bot's store.
+        // 5) Download from the original message in the bot's store.
         if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context, errors);
         if (!buffer || !buffer.length) {
             return reply(`❌ Media download nahi ho saki.\n🔍 Wajah: ${errors.length ? errors.join(' | ') : 'koi tareeqa kaam nahi kia'}\nYe pura message bhej dein — isi wajah se asal masla fix hoga.`);
