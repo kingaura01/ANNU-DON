@@ -11,6 +11,7 @@ const {
     getAllMedia,
     getTikTokVideo,
     pickVideo,
+    pickImage,
     pickAllMedia,
     downloadToTemp,
     titleOf
@@ -232,7 +233,7 @@ waqar({
         await sendManiMedia(conn, mek, normalizedUrl, 'TikTok Downloader', 'video', {
             name: '/api/ttdl',
             fetch: () => getTikTokVideo(normalizedUrl),
-            select: pickVideo
+            select: data => pickVideo(data) || pickImage(data)
         });
 
         await conn.sendMessage(from, { react: { text: '💖', key: mek.key } });
