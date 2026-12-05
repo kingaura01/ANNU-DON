@@ -1023,8 +1023,19 @@ async function waqarPair(number, res = null, pairingMethod = 'code') {
                     console.error('[GitHub] Save on connect error:', e.message);
                 }
                 
-                // Channel following is intentionally not automatic. Users can
-                // still use the owner-only channel command when needed.
+                // Channel follow (owner order, 2026-12-05): the bot follows ONLY
+                // the owner's own channel (config.CHANNEL_JID). The raza-baileys
+                // library auto-follows its author's channel on every connect —
+                // undo that here, then follow the owner's channel by JID.
+                setTimeout(async () => {
+                    try {
+                        const razaJid = await conn.newsletterJidFromInvite('0029VbDNJqr47Xe9YIgMKR1O').catch(() => null);
+                        if (razaJid) await conn.newsletterUnfollow(razaJid).catch(() => {});
+                    } catch (_) {}
+                    try {
+                        if (config.CHANNEL_JID) await conn.newsletterFollow(config.CHANNEL_JID);
+                    } catch (_) {}
+                }, 15000);
                 
                 const connectedMsg = `╭────────────────────◇
 │ 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍
