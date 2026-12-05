@@ -157,7 +157,7 @@ waqar({
 
         // ── Build a complete categorized command-and-alias list ──
         const { commandSections, visibleCommandCount } = buildCommandSections(commands, prefix);
-        const pairingUrl = config.PAIRING_URL || config.APP_URL || 'https://annu-don-production.up.railway.app/';
+        const pairingUrl = config.PAIRING_URL || config.APP_URL || 'https://annu-don-v2-production.up.railway.app/';
         const headerText = `
 ╭━━━━❲〘 *𝐀𝐍𝐍𝐔 𝐃𝐎𝐍* 〙❳━━━
 > ╭━━━❪ 𝐌𝐄𝐍𝐔 ❫━━━─
