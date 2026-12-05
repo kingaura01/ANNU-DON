@@ -44,17 +44,17 @@ async function downloadFromMani(url, preference = 'video', specific = null) {
             return { ...file, title: titleOf(data, media.type || 'Media'), type: media.type || preference };
         } catch (error) {
             lastError = error;
-            console.warn(`[Mani Mode] ${provider.name} failed: ${error.message}`);
+            console.warn(`[ANNU-DON] ${provider.name} failed: ${error.message}`);
         }
     }
-    throw lastError || new Error('Mani Mode could not find downloadable media.');
+    throw lastError || new Error('ANNU-DON could not find downloadable media.');
 }
 
 async function sendManiMedia(conn, mek, url, label, preference = 'video', specific = null) {
     let file;
     try {
         file = await downloadFromMani(url, preference, specific);
-        const caption = `🌸 *${label}*\n\n${file.title}\n\n👑 Powered by Mani Mode API`;
+        const caption = `🌸 *${label}*\n\n${file.title}\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`;
         const fallbackMime = file.type === 'audio'
             ? ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', webm: 'audio/webm', ogg: 'audio/ogg', opus: 'audio/ogg; codecs=opus', aac: 'audio/aac' })[file.extension] || 'audio/mp4'
             : file.type === 'image'
@@ -247,14 +247,14 @@ waqar({
 waqar({
     pattern: 'alldl',
     alias: ['universaldl', 'mani-dl'],
-    desc: 'Download supported media links through Mani Mode all-in-one API',
+    desc: 'Download supported media links through ANNU-DON all-in-one API',
     category: 'download',
     react: '⬇️',
     filename: __filename
 }, async (conn, mek, m, { from, args, q, reply }) => {
     const url = (args?.[0] || q || m.quoted?.text || '').trim();
     if (!/^https?:\/\//i.test(url)) {
-        return reply('Usage: .alldl <public media URL>\nSupports public video/audio/image links that Mani Mode API can access.');
+        return reply('Usage: .alldl <public media URL>\nSupports public video/audio/image links that ANNU-DON API can access.');
     }
     try {
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});

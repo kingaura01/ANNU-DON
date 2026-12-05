@@ -32,10 +32,10 @@ async function downloadFromMani(url) {
       return { ...file, title: titleOf(data, 'YouTube video') };
     } catch (error) {
       lastError = error;
-      console.warn(`[Video] Mani Mode ${provider.name} failed: ${error.message}`);
+      console.warn(`[Video] ANNU-DON ${provider.name} failed: ${error.message}`);
     }
   }
-  throw lastError || new Error('Mani Mode did not return a video.');
+  throw lastError || new Error('ANNU-DON did not return a video.');
 }
 
 async function sendVideo(conn, mek, query, asDocument) {
@@ -54,8 +54,8 @@ async function sendVideo(conn, mek, query, asDocument) {
       await conn.sendMessage(jid, media, { quoted: mek });
       return;
     } catch (apiError) {
-      console.warn(`[Video] Mani Mode unavailable; trying local yt-dlp: ${apiError.message}`);
-      if (status?.key) await conn.sendMessage(jid, { text: 'Mani Mode download failed; trying the local backup…', edit: status.key }).catch(() => {});
+      console.warn(`[Video] ANNU-DON unavailable; trying local yt-dlp: ${apiError.message}`);
+      if (status?.key) await conn.sendMessage(jid, { text: 'ANNU-DON download failed; trying the local backup…', edit: status.key }).catch(() => {});
       const meta = await YT.getVideoInfo(url);
       const title = String(meta.title || 'YouTube video').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
       const outputPath = path.join(__dirname, '..', 'lib', 'ErrorMedia', 'video', `mani-backup_${randomUUID()}.mp4`);

@@ -38,12 +38,12 @@ waqar({
     for (const candidate of candidates) {
       const providers = [
         {
-          name: 'Mani Mode /api/ytmp3',
+          name: 'ANNU-DON /api/ytmp3',
           fetch: () => getYouTubeAudio(candidate.url),
           select: pickAudio,
         },
         {
-          name: 'Mani Mode /api/allmedia backup',
+          name: 'ANNU-DON /api/allmedia backup',
           fetch: () => getAllMedia(candidate.url),
           select: pickAudio,
         },
@@ -71,7 +71,7 @@ waqar({
       }
     }
 
-    console.warn(`[Play] Mani Mode endpoints unavailable; trying local yt-dlp: ${lastError?.message || 'unknown error'}`);
+    console.warn(`[Play] ANNU-DON endpoints unavailable; trying local yt-dlp: ${lastError?.message || 'unknown error'}`);
     for (const candidate of candidates) {
       try {
         await runYt(conn, mek, candidate.url || query, 'mp3', { silent: true, throwOnError: true });
