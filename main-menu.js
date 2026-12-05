@@ -122,7 +122,7 @@ waqar({
                 }
                 return [`> ╭━━⟦ *${category}-CMDS* ⟧`, ...rows, '> ╰━━'].join('\n');
             }).join('\n');
-        const pairingUrl = config.PAIRING_URL || config.APP_URL || 'https://annu-don-production.up.railway.app/';
+        const pairingUrl = config.PAIRING_URL || config.APP_URL || 'https://annu-don-v2-production.up.railway.app/';
         const headerText = `
 ╭━━━━❲〘 *𝐀𝐍𝐍𝐔 𝐃𝐎𝐍* 〙❳━━━
 > ╭━━━❪ 𝐌𝐄𝐍𝐔 ❫━━━─
