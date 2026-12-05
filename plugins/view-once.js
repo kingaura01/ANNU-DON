@@ -122,6 +122,54 @@ async function downloadFromRawOriginal(conn, stanzaId, errors) {
     }
 }
 
+// RAZA-style media retry: build a message object from the QUOTED copy's own
+// key (chat, stanza id, original sender), ask the sender's phone to
+// re-upload via updateMediaMessage (which fills url/directPath back into
+// the message object), then download straight from that same object.
+async function downloadViaRetry(conn, mek, context, quoted, errors) {
+    try {
+        if (!conn || typeof conn.updateMediaMessage !== 'function') {
+            if (errors) errors.push('retry: not supported by this connection');
+            return null;
+        }
+        const quotedMsg = quoted?.msg || quoted;
+        const rawContent = quotedMsg?.message || quotedMsg;
+        if (!rawContent) {
+            if (errors) errors.push('retry: quoted content missing');
+            return null;
+        }
+        const waMsg = {
+            key: {
+                remoteJid: (quotedMsg?.key?.remoteJid) || context.from,
+                id: (quotedMsg?.key?.id) || getStanzaId(mek),
+                fromMe: false,
+                participant: getQuotedSender(mek, quoted) || undefined
+            },
+            message: rawContent
+        };
+        const reupload = conn.updateMediaMessage(waMsg);
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('RETRY_TIMEOUT')), 25000));
+        await Promise.race([reupload, timeout]);
+        const { content } = unwrapViewOnce(waMsg.message);
+        const fresh = getMedia(content);
+        if (!fresh || !(fresh.message.url || fresh.message.directPath)) {
+            if (errors) errors.push('retry: re-upload ke baad bhi url nahi mila');
+            return null;
+        }
+        const stream = await downloadContentFromMessage(fresh.message, fresh.type);
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        const buffer = Buffer.concat(chunks);
+        if (buffer && buffer.length) return buffer;
+        if (errors) errors.push('retry: empty buffer');
+        return null;
+    } catch (error) {
+        console.error('[ViewOnce] Retry download error:', error.message);
+        if (errors) errors.push(`retry: ${error.message}`);
+        return null;
+    }
+}
+
 // WhatsApp strips the media URL/directPath from the QUOTED copy of a
 // view-once, so a plain download has nothing to fetch. downloadMediaMessage
 // with reuploadRequest asks the original sender's phone to re-upload the
@@ -298,30 +346,34 @@ async function handleViewOnce(conn, mek, m, context) {
         let mediaFileName = media?.message?.fileName || 'view-once-file';
         let mediaPtt = Boolean(media?.message?.ptt);
 
-        // 1) Media cached by the bot the moment this view-once arrived.
+        // 1) RAZA-style step 1: seedha download quoted copy se — view-once
+        //    KHOLNE SE PEHLE .vv lagaya jaye to aksar yahi kaam kar jata hai.
+        if (!buffer && media) buffer = await downloadMedia(media, quoted, errors);
+        // 2) Media cached by the bot the moment this view-once arrived.
         const cached = getCachedMedia(conn, mek, context);
-        if (cached && cached.buffer && cached.buffer.length) {
+        if (!buffer && cached && cached.buffer && cached.buffer.length) {
             buffer = cached.buffer;
             mediaType = cached.type || mediaType;
             mediaMime = cached.mimetype || mediaMime;
             mediaCaption = cached.caption || mediaCaption;
         }
-        // 2) The captured RAW original message (mediaKey/directPath intact).
+        // 3) RAZA-style step 2: bot ke store mein saved ASAL message se
+        //    (loadMessage) — kholne ke baad bhi, jab tak store mein hai.
+        if (!buffer) buffer = await downloadFromStore(conn, mek, context, errors);
+        // 4) The captured RAW original message (mediaKey/directPath intact).
         if (!buffer) buffer = await downloadFromRawOriginal(conn, stanzaId, errors);
-        // 3) Ask the sender's phone to re-upload the media (works even though
-        //    the quoted copy's own download fields were stripped).
+        // 5) RAZA-style step 3: media retry — sender ke phone se dobara
+        //    upload karwa kar usi object se download.
+        if (!buffer) buffer = await downloadViaRetry(conn, mek, context, quoted, errors);
+        // 6) downloadMediaMessage + reuploadRequest wala purana rasta.
         if (!buffer) buffer = await downloadViaReupload(conn, mek, context, quoted, errors);
-        // 4) Download from the quoted copy / bot's quoted.download().
-        if (!buffer && media) buffer = await downloadMedia(media, quoted, errors);
-        // 5) Download from the original message in the bot's store.
-        if (!buffer || !buffer.length) buffer = await downloadFromStore(conn, mek, context, errors);
         if (!buffer || !buffer.length) {
             return reply(`❌ Media download nahi ho saki.\n🔍 Wajah: ${errors.length ? errors.join(' | ') : 'koi tareeqa kaam nahi kia'}\nYe pura message bhej dein — isi wajah se asal masla fix hoga.`);
         }
         if (!mediaType || !['image', 'video', 'audio', 'document'].includes(mediaType)) mediaType = 'image';
 
         const originalCaption = mediaCaption || '';
-        const caption = `🌸 *View Once Retrieved*\n\n${originalCaption ? `📝 *Caption:* ${originalCaption}\n` : ''}📁 *Type:* ${mediaType}\n📦 *Size:* ${formatBytes(buffer.length)}\n\n> *Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍*`;
+        const caption = `🌸 *View Once Retrieved*\n\n${originalCaption ? `📝 *Caption:* ${originalCaption}\n` : ''}📁 *Type:* ${mediaType}\n📦 *Size:* ${formatBytes(buffer.length)}\n📢 *Channel:* ${config.CHANNEL_LINK || 'https://whatsapp.com/channel/0029VbEHpir6mYPSxtiCRs2q'}\n\n> *Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍*`;
         const contextInfo = {
             forwardingScore: 999,
             isForwarded: true,
