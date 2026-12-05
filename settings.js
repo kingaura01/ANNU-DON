@@ -404,7 +404,7 @@ module.exports = {
      * @description Baileys package name
      * @type {string}
      */
-    BAILEYS: '@whiskeysockets/baileys',
+    BAILEYS: 'raza-baileys',
 
     // ═══════════════════════════════════════════
     //  🔗 TELEGRAM (Optional)

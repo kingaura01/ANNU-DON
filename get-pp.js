@@ -7,7 +7,7 @@
 
 const { waqar } = require('../waqar');
 const { fakevCard } = require('../lib/fakevCard');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage } = require('raza-baileys');
 
 waqar({
     pattern: "getpp",

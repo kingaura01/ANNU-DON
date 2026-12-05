@@ -16,7 +16,7 @@ const {
     jidDecode,
     downloadContentFromMessage,
     getContentType,
-} = require('@whiskeysockets/baileys');
+} = require('raza-baileys');
 
 // ========== SETTINGS.JS SE FETCH ==========
 const config = require('./settings');

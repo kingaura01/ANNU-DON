@@ -7,7 +7,7 @@
 const { PassThrough } = require("stream");
 const ffmpeg = require("fluent-ffmpeg");
 const ffmpegStatic = require("ffmpeg-static");
-const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
+const { downloadContentFromMessage } = require("raza-baileys");
 const fs = require('fs');
 const path = require('path');
 const { waqar } = require('../waqar');
