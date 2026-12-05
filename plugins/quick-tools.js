@@ -34,15 +34,14 @@ waqar({ pattern: 'ownerinfo', alias: ['owner2', 'contactowner'], desc: 'Show own
   await reply(box('OWNER', [`👑 ${config.OWNER_NAME || '𝐀𝐍𝐍𝐔 𝐃𝐎𝐍'}`, `📱 wa.me/${number}`, `📢 ${config.CHANNEL_LINK || 'https://whatsapp.com/channel/0029VbEHpir6mYPSxtiCRs2q'}`]));
 });
 
-waqar({ pattern: 'mychannel', alias: ['channelinfo', 'channeljid2'], desc: 'Resolve and follow the configured channel', category: 'owner', react: '📢', filename: __filename }, async (conn, mek, m, { reply }) => {
+waqar({ pattern: 'mychannel', alias: ['channelinfo', 'channeljid2'], desc: 'Show the configured channel info', category: 'owner', react: '📢', filename: __filename }, async (conn, mek, m, { reply }) => {
   try {
     const link = String(config.CHANNEL_LINK || '').trim();
     const match = link.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/);
     if (!match) return reply('❌ CHANNEL_LINK invalid hai.');
     const meta = await conn.newsletterMetadata('invite', match[1]);
     if (!meta || !meta.id) return reply('❌ Channel metadata/JID resolve nahi ho saki.');
-    try { if (typeof conn.newsletterFollow === 'function') await conn.newsletterFollow(meta.id); } catch (_) {}
-    await reply(box('MY CHANNEL', [`📢 Name: ${meta.name || '𝐀𝐍𝐍𝐔 𝐃𝐎𝐍'}`, `🆔 JID: ${meta.id}`, `🔗 Link: ${link}`, `✅ Bot: Follow request sent`]));
+    await reply(box('MY CHANNEL', [`📢 Name: ${meta.name || '𝐀𝐍𝐍𝐔 𝐃𝐎𝐍'}`, `🆔 JID: ${meta.id}`, `🔗 Link: ${link}`, `ℹ️ Auto-follow system khatam hai — bot follow nahi karta`]));
   } catch (error) {
     await reply(`❌ Channel error: ${error.message}`);
   }
