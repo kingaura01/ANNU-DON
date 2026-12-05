@@ -6,7 +6,7 @@
 // ============================================
 
 const { waqar, commands } = require('../waqar');
-const { proto, generateWAMessageFromContent, prepareWAMessageMedia } = require('@whiskeysockets/baileys');
+const { proto, generateWAMessageFromContent, prepareWAMessageMedia } = require('raza-baileys');
 const { sendInteractiveMessage } = require('gifted-btns');
 const config = require('../settings');
 const axios = require('axios');

@@ -6,7 +6,7 @@
 
 const axios = require("axios");
 const FormData = require('form-data');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage } = require('raza-baileys');
 const { waqar } = require("../waqar");
 
 const IMGBB_API_KEY = process.env.IMGBB_API_KEY || '';

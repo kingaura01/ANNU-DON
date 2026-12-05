@@ -6,7 +6,7 @@
 // "923235605702" default likha aata hai.
 // Custom chahiye to: .sticker Pack Name|Author
 
-const { downloadContentFromMessage, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, downloadMediaMessage } = require('raza-baileys');
 const { randomBytes } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');

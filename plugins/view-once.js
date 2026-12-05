@@ -3,7 +3,7 @@
 // Reliable image/video/audio retrieval + optional auto trigger
 // ============================================
 
-const { downloadContentFromMessage, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, downloadMediaMessage } = require('raza-baileys');
 const { fakevCard } = require('../lib/fakevCard');
 const { waqar } = require('../waqar');
 const config = require('../settings');

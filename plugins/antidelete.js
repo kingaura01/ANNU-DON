@@ -6,7 +6,7 @@
 
 const config = require('../settings');
 const { waqar } = require('../waqar');
-const { downloadContentFromMessage, jidNormalizedUser } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, jidNormalizedUser } = require('raza-baileys');
 const fs = require('fs-extra');
 const path = require('path');
 

@@ -1,5 +1,5 @@
 const { waqar } = require('../waqar');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage } = require('raza-baileys');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');

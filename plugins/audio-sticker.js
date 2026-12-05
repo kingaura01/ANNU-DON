@@ -1,6 +1,6 @@
 'use strict';
 
-const { prepareWAMessageMedia, proto, downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { prepareWAMessageMedia, proto, downloadMediaMessage, downloadContentFromMessage } = require('raza-baileys');
 const { randomBytes } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');

@@ -6,7 +6,7 @@
 
 const { waqar, commands } = require('../waqar');
 const axios = require('axios');
-const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+const { jidNormalizedUser } = require('raza-baileys');
 
 // ============================================
 // 📌 GIST URL (Channel IDs)
