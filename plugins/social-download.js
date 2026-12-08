@@ -10,6 +10,7 @@ const { fakevCard } = require('../lib/fakevCard');
 const {
     getAllMedia,
     getTikTokVideo,
+    getFacebookVideoFile,
     pickVideo,
     pickImage,
     pickAllMedia,
@@ -73,6 +74,28 @@ async function sendManiMedia(conn, mek, url, label, preference = 'video', specif
     }
 }
 
+// Facebook videos need the audio-safe path: the generic picker used to
+// grab a video-only DASH rendition, so users received a SILENT video.
+// getFacebookVideoFile prefers the muxed rendition (probed) or merges
+// the separate audio stream with ffmpeg, and throws instead of ever
+// sending a mute file.
+async function sendFacebookVideo(conn, mek, url) {
+    const file = await getFacebookVideoFile(url);
+    try {
+        const caption = `🌸 *Facebook Video*\n\n${file.title}\n\n👑 Powered by 𝐀𝐍𝐍𝐔 𝐃𝐎𝐍`;
+        await conn.sendMessage(mek.key.remoteJid, {
+            video: { url: file.path },
+            mimetype: file.mimetype || 'video/mp4',
+            fileName: `${file.title}.mp4`,
+            caption
+        }, { quoted: fakevCard });
+        return file.title;
+    } finally {
+        await fs.unlink(file.path).catch(() => {});
+        for (const extra of file.temps || []) await fs.unlink(extra).catch(() => {});
+    }
+}
+
 // ============================================
 // 📘 FACEBOOK VIDEO DOWNLOAD
 // ============================================
@@ -91,7 +114,7 @@ waqar({
 
     try {
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        await sendManiMedia(conn, mek, url, 'Facebook Video');
+        await sendFacebookVideo(conn, mek, url);
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {
         console.error('[Facebook download] Error:', error.stack || error.message);
